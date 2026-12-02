@@ -7,6 +7,7 @@ library;
 
 import 'dart:math' as math;
 
+import '../../core/model/schedule.dart' show kPeriodCount;
 import '../../core/model/week_course.dart';
 
 /// 卡片在网格中的位置与尺寸
@@ -57,8 +58,12 @@ class GridMetrics {
     required double colWidth,
     required List<double> cum,
   }) {
-    final top = cum[startPeriod - 1] + 2;
-    final bottom = cum[endPeriod];
+    // 兜底 clamp：即使上游漏了一次校验，这里也绝不越界（课表宁可少画一格，不能整页崩）
+    final last = math.max(1, cum.length - 1);
+    final s = startPeriod.clamp(1, last).toInt();
+    final e = endPeriod.clamp(s, last).toInt();
+    final top = cum[s - 1] + 2;
+    final bottom = cum[e];
     return CardBox(
       left: colWidth * (weekday - 1) + 2,
       top: top,
@@ -77,25 +82,31 @@ class GridMetrics {
   }) {
     assert(courses.length == intrinsicHeights.length);
     final reqs = <double>[];
+    // 每门课的跨行数（clamp 后）：行数只可能是 1..kPeriodCount
+    final spans = <int>[];
     for (var i = 0; i < courses.length; i++) {
       final c = courses[i];
-      final span = c.endPeriod - c.startPeriod + 1;
+      final s = c.startPeriod.clamp(1, kPeriodCount).toInt();
+      final e = c.endPeriod.clamp(s, kPeriodCount).toInt();
+      final span = e - s + 1;
+      spans.add(span);
       // 卡片需求 = max(真实内容高, 最小格子高×跨行数) + 4dp 缓冲
       // （盒子高度 = 跨行和 - 4，需求含缓冲 → 恒满足 盒子 ≥ 内容）
       reqs.add(math.max(intrinsicHeights[i], span * rowMin) + 4);
     }
 
     // 行高 = max(最小行高, max(跨该行的卡片需求 ÷ 跨行数))
-    final H = List<double>.filled(10, rowMin);
+    final H = List<double>.filled(kPeriodCount, rowMin);
     for (var i = 0; i < courses.length; i++) {
       final c = courses[i];
-      final span = c.endPeriod - c.startPeriod + 1;
-      for (var r = c.startPeriod - 1; r < c.endPeriod; r++) {
-        H[r] = math.max(H[r], reqs[i] / span);
+      final s = c.startPeriod.clamp(1, kPeriodCount).toInt();
+      final e = c.endPeriod.clamp(s, kPeriodCount).toInt();
+      for (var r = s - 1; r < e; r++) {
+        H[r] = math.max(H[r], reqs[i] / spans[i]);
       }
     }
     // 向上取整到 0.5dp（防边界裁切）
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < kPeriodCount; i++) {
       H[i] = (H[i] / 0.5).ceil() * 0.5;
     }
 

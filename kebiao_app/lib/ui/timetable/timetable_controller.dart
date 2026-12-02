@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
+import '../../core/appearance/appearance.dart';
 import '../../core/engine/conflict.dart';
 import '../../core/engine/merge_engine.dart';
 import '../../core/engine/week_engine.dart';
@@ -18,8 +19,16 @@ import '../../core/model/exam_note.dart';
 import '../../core/model/patch.dart';
 import '../../core/model/period_time.dart';
 import '../../core/model/week_course.dart';
+import '../../core/parse/date_utils.dart' show parseFlexibleDate;
+import '../../core/plugins/interaction.dart';
+import '../../core/plugins/ui_bundle.dart';
 import '../../core/pdf/pdf_word.dart';
 import '../../core/pdf/school_parser.dart';
+import '../../core/rules/builtin_rules.dart' show builtinRuleSet;
+import '../../core/rules/installed_plugin.dart';
+import '../../core/rules/rule_error.dart';
+import '../../core/rules/rule_parse.dart';
+import '../../core/rules/rule_spec.dart';
 import '../../core/store/atomic_file.dart';
 import '../../core/store/backup_entry.dart';
 import '../../core/store/file_school_store.dart';
@@ -71,6 +80,12 @@ class TimetableController extends ChangeNotifier {
   /// 由界面弹出提示。这样"界面显示成功"就等于"磁盘已写入"。
   String? storageError;
 
+  /// 写失败计数器：每失败一次 +1
+  ///
+  /// 界面按**序号**去重（而不是按错误文案去重）：只读保护下每条错误文案都一样，
+  /// 按文案去重会让第二次以后的失败彻底静默——用户看到「已保存」，磁盘却没动。
+  int writeFailureSeq = 0;
+
   /// 是否处于只读保护（读不懂的数据不写）
   bool get readOnly => store.isReadOnly;
 
@@ -82,6 +97,258 @@ class TimetableController extends ChangeNotifier {
 
   /// 加载时需要告诉用户的话（坏行隔离等）
   final List<String> loadWarnings = [];
+
+  /// 已安装的导入规则插件（文件名排序 = 导入时的尝试顺序）
+  final List<InstalledPlugin> plugins = [];
+
+  /// 当前生效的外观 mod（默认外观 = 什么都不改）
+  Appearance appearance = Appearance.fallback;
+
+  /// 上次加载外观失败的原因（界面用来提示"你的外观没生效"）
+  List<Issue> appearanceIssues = const [];
+
+  /// 当前生效的交互插件（默认 = 内置交互：点卡片开详情、菜单三项）
+  InteractionSet interaction = builtinInteraction();
+
+  /// 上次加载交互失败的原因
+  List<Issue> interactionIssues = const [];
+
+  /// 界面插件（Tab / 页面组成 / 输出形式）；默认来自内置 [kDefaultUiJson]
+  UiBundle ui = builtinUi();
+
+  /// 上次加载界面插件失败的原因
+  List<Issue> uiIssues = const [];
+
+  /// 导入时实际使用的规则集：**插件在前，内置兜底**
+  List<RuleSet> get importRuleSets => [
+        for (final p in plugins)
+          if (p.rules != null) p.rules!,
+        builtinRuleSet(),
+      ];
+
+  /// 从 `plugins/` 读入全部规则文件（坏文件保留在列表里，带错误原因）
+  Future<void> _loadPlugins() async {
+    plugins.clear();
+    final files = await store.loadPlugins();
+    for (final f in files) {
+      final r = RuleParser.parseSet(f.text);
+      plugins.add(InstalledPlugin(
+        fileName: f.name,
+        rules: r.value,
+        errors: r.errors,
+      ));
+    }
+    final bad = plugins.where((p) => !p.usable).length;
+    if (bad > 0) {
+      loadWarnings.add('有 $bad 个插件规则文件不合法（已跳过，可在「导入规则」页查看原因）');
+    }
+  }
+
+  /// 校验并安装一份规则 JSON（同名 id 覆盖）；返回错误列表（空 = 成功）
+  ///
+  /// 校验是**加载期**做的：规则写错一个字也进不了磁盘，
+  /// 所以这里出错时磁盘上什么都不会变。
+  Future<List<RuleError>> importPlugin(String json) async {
+    final r = RuleParser.parseSet(json);
+    if (!r.ok || r.value == null) return r.errors;
+    try {
+      await store.writePlugin(id: r.value!.id, text: json);
+    } on StoreException catch (e) {
+      return [
+        RuleError(
+          code: RuleErrorCode.ruleParse,
+          message: '保存插件失败：${e.message}',
+        ),
+      ];
+    }
+    await _loadPlugins();
+    notifyListeners();
+    return const [];
+  }
+
+  /// 删除一个插件文件（只影响导入时用哪套规则，已导入的数据不动）
+  Future<void> removePlugin(String fileName) async {
+    await store.deletePluginFile(fileName);
+    await _loadPlugins();
+    notifyListeners();
+  }
+
+  // ---------------- 外观 mod ----------------
+
+  /// 读当前外观；坏文件 → 回退默认 + 记一条提示（绝不锁只读、绝不影响课表）
+  Future<void> _loadAppearance() async {
+    appearanceIssues = const [];
+    final raw = await store.loadAppearance();
+    if (raw == null || raw.trim().isEmpty) {
+      appearance = Appearance.fallback;
+      return;
+    }
+    final r = parseAppearance(raw);
+    if (!r.ok || r.value == null) {
+      appearance = Appearance.fallback;
+      appearanceIssues = r.issues;
+      loadWarnings.add('外观 mod 不合法，已回退默认外观（可在「我的 → 外观」查看原因）');
+      return;
+    }
+    appearance = r.value!;
+  }
+
+  /// 安装/切换外观（返回错误列表；空 = 成功）
+  ///
+  /// 校验在写入之前：不合法的外观**一个字节都不会落盘**，界面也不会变。
+  Future<List<Issue>> applyAppearance(String json) async {
+    final r = parseAppearance(json);
+    if (!r.ok || r.value == null) return r.issues;
+    try {
+      await store.saveAppearance(json);
+    } on StoreException catch (e) {
+      return [Issue('保存外观失败：${e.message}')];
+    }
+    appearance = r.value!;
+    appearanceIssues = const [];
+    notifyListeners();
+    return const [];
+  }
+
+  /// 恢复默认外观（删除外观文件）
+  Future<bool> resetAppearance() async {
+    try {
+      await store.clearAppearance();
+    } on StoreException catch (e) {
+      storageError = e.message;
+      notifyListeners();
+      return false;
+    }
+    appearance = Appearance.fallback;
+    appearanceIssues = const [];
+    notifyListeners();
+    return true;
+  }
+
+  // ---------------- 交互插件 ----------------
+
+  Future<void> _loadInteractions() async {
+    interactionIssues = const [];
+    final raw = await store.loadInteractions();
+    if (raw == null || raw.trim().isEmpty) {
+      interaction = builtinInteraction();
+      return;
+    }
+    final r = parseInteractions(raw);
+    if (!r.ok || r.value == null) {
+      interaction = builtinInteraction();
+      interactionIssues = r.issues;
+      loadWarnings.add('交互插件不合法，已回退默认交互（可在「我的 → 交互」查看原因）');
+      return;
+    }
+    interaction = r.value!;
+  }
+
+  /// 安装/切换交互插件（返回错误；空 = 成功）
+  Future<List<Issue>> applyInteractions(String json) async {
+    final r = parseInteractions(json);
+    if (!r.ok || r.value == null) return r.issues;
+    try {
+      await store.saveInteractions(json);
+    } on StoreException catch (e) {
+      return [Issue('保存交互失败：${e.message}')];
+    }
+    interaction = r.value!;
+    interactionIssues = const [];
+    notifyListeners();
+    return const [];
+  }
+
+  /// 恢复默认交互
+  Future<bool> resetInteractions() async {
+    try {
+      await store.clearInteractions();
+    } on StoreException catch (e) {
+      storageError = e.message;
+      notifyListeners();
+      return false;
+    }
+    interaction = builtinInteraction();
+    interactionIssues = const [];
+    notifyListeners();
+    return true;
+  }
+
+  /// 插件要求切换底部 Tab 时的请求（值为页面 id 或下标；HomeShell 监听并置回 null）
+  final ValueNotifier<Object?> tabRequest = ValueNotifier<Object?>(null);
+
+  /// 按页面 id 切页（页面不存在时 HomeShell 会忽略）
+  void requestTab(String page) => tabRequest.value = page;
+
+  /// 按下标切页（老调用方用）
+  void requestTabIndex(int index) => tabRequest.value = index;
+
+  // ---------------- 界面插件 ----------------
+
+  Future<void> _loadUi() async {
+    uiIssues = const [];
+    var base = builtinUi();
+    final raw = await store.loadUi();
+    if (raw == null || raw.trim().isEmpty) {
+      ui = base;
+      return;
+    }
+    final r = parseUi(raw);
+    if (!r.ok || r.value == null) {
+      ui = base;
+      uiIssues = r.issues;
+      loadWarnings.add('界面插件不合法，已回退内置界面（可在「我的 → 界面」查看原因）');
+      return;
+    }
+    ui = r.value!;
+  }
+
+  Future<List<Issue>> applyUi(String json) async {
+    final r = parseUi(json);
+    if (!r.ok || r.value == null) return r.issues;
+    try {
+      await store.saveUi(json);
+    } on StoreException catch (e) {
+      return [Issue('保存界面失败：${e.message}')];
+    }
+    ui = r.value!;
+    uiIssues = const [];
+    notifyListeners();
+    return const [];
+  }
+
+  Future<bool> resetUi() async {
+    try {
+      await store.clearUi();
+    } on StoreException catch (e) {
+      storageError = e.message;
+      notifyListeners();
+      return false;
+    }
+    ui = builtinUi();
+    uiIssues = const [];
+    notifyListeners();
+    return true;
+  }
+
+  /// 交互 `when` / `{占位符}` 的上下文
+  Map<String, Object?> interactionContext(WeekCourse? course) {    final courses = coursesOf(week).where((x) => !x.inactive).toList();
+    return {
+      'week': week,
+      'weekday': course?.weekday ?? 0,
+      'period': course?.startPeriod ?? 0,
+      'count': courses.length,
+      'today': DateTime.now().weekday,
+      'totalWeeks': weekEngine.totalWeeks,
+      'planningMode': planningMode,
+      'currentWeek': weekEngine.currentWeek(DateTime.now()) ?? 0,
+      'course.name': course?.name ?? '',
+      'course.teacher': course?.teacher ?? '',
+      'course.room': course?.room ?? '',
+      'course.color': course?.color ?? '',
+      'course.remark': course?.remark ?? '',
+    };
+  }
 
   /// 颜色模式：true=展望（同课同色），false=实时（全灰+当前课高亮）
   bool planningMode = true;
@@ -140,7 +407,6 @@ class TimetableController extends ChangeNotifier {
   ///
   /// 任何读取/写入失败 → 进入**只读保护**并把原因交给界面，绝不永远转圈。
   Future<void> loadDemo() async {
-    await store.init();
     loadError = null;
     storageError = null;
     loadIssues.clear();
@@ -148,6 +414,9 @@ class TimetableController extends ChangeNotifier {
 
     var cfg = '';
     try {
+      // init 也必须在 try 里：目录建不出来时，界面要能看到原因，
+      // 而不是永远停在"加载中"（以前它就在 try 外面）
+      await store.init();
       cfg = await store.loadTimeConfig();
       if (!await store.baseFile.exists()) {
         await _seedDemo();
@@ -194,11 +463,71 @@ class TimetableController extends ChangeNotifier {
 
     // 作息时间恢复（学校之间不固定）；缺省用内置模板
     final pt = _parsePeriods(cfg);
-    if (pt != null) periodTimes = pt;
+    if (pt != null) {
+      periodTimes = pt;
+    } else if (cfg.contains('[periods]')) {
+      loadWarnings.add('作息时间有重叠或倒序，已回退内置模板（可在「我的 → 作息时间」重设）');
+    }
+
+    // 插件（导入规则）：坏文件跳过并提示，绝不影响课表本身
+    await _loadPlugins();
+
+    // 外观 mod：坏文件只回退默认外观，同样不影响课表
+    await _loadAppearance();
+
+    // 交互插件：坏文件只回退默认交互
+    await _loadInteractions();
+
+    // 界面插件（Tab/页面/输出）：坏文件只回退内置界面
+    await _loadUi();
+
+    // 补丁体检：定位越界/写错周号的补丁永远不会生效，以前是完全静默的
+    _auditPatchLocations();
 
     week = weekEngine.currentWeek(DateTime.now()) ?? 1;
     loaded = true;
     notifyListeners();
+  }
+
+  /// 体检补丁定位：周号越界、日期乱写、日期落在学期外
+  ///
+  /// 这些补丁**永远不会生效**，但界面上什么都不会发生 ——
+  /// 用户以为"加了课"，翻遍整学期也找不到。加载时一次性说清楚。
+  void _auditPatchLocations() {
+    final bad = <Issue>[];
+    final lastMonday = weekEngine.sundayOf(totalWeeks);
+    for (final p in patches) {
+      if (p.locationType == PatchLocationType.weekOffset) {
+        final w = int.tryParse(p.locationValue);
+        if (w == null) {
+          bad.add(Issue(
+            '补丁定位值「${p.locationValue}」不是周号，不会生效',
+            severity: IssueSeverity.warning,
+          ));
+        } else if (w < 1 || w > totalWeeks) {
+          bad.add(Issue(
+            '补丁定位在第 $w 周，但学期只有 $totalWeeks 周，不会生效',
+            severity: IssueSeverity.warning,
+          ));
+        }
+      } else {
+        final d = parseFlexibleDate(p.locationValue);
+        if (d == null) {
+          bad.add(Issue(
+            '补丁日期「${p.locationValue}」无法识别，不会生效',
+            severity: IssueSeverity.warning,
+          ));
+        } else if (d.isBefore(baseMonday) || d.isAfter(lastMonday)) {
+          bad.add(Issue(
+            '补丁日期「${p.locationValue}」在学期范围外，不会生效',
+            severity: IssueSeverity.warning,
+          ));
+        }
+      }
+    }
+    if (bad.isEmpty) return;
+    loadWarnings.add('有 ${bad.length} 条补丁永远不会生效（周号越界 / 日期无法识别 / 学期外）');
+    loadIssues.addAll(bad);
   }
 
   Future<List<BaseCourse>> _parseFixtureCourses() async {
@@ -262,10 +591,12 @@ class TimetableController extends ChangeNotifier {
       return true;
     } on StoreException catch (e) {
       storageError = e.message;
+      writeFailureSeq++;
       notifyListeners();
       return false;
     } catch (e) {
       storageError = '保存失败：$e';
+      writeFailureSeq++;
       notifyListeners();
       return false;
     }
@@ -317,7 +648,13 @@ class TimetableController extends ChangeNotifier {
     for (var i = 0; i < keys.length; i++) {
       if (keys[i] != i + 1) return null; // 编号断层 → 视为无效，回退默认
     }
-    return [for (final k in keys) map[k]!];
+    final times = [for (final k in keys) map[k]!];
+    // 单调性：某一节的开始早于上一节结束 → 整段不可信
+    // （手改 ini 很容易写成倒序/重叠；负课间会让设置页显示「-240 分钟」并卡住按钮）
+    for (var i = 1; i < times.length; i++) {
+      if (times[i].startMinutes < times[i - 1].endMinutes) return null;
+    }
+    return times;
   }
 
   (DateTime, int)? _parseTerm(String cfg) {
@@ -326,7 +663,9 @@ class TimetableController extends ChangeNotifier {
     for (final line in cfg.split('\n')) {
       final t = line.trim();
       if (t.startsWith('baseMonday=')) {
-        bm = DateTime.tryParse(t.substring(11).trim());
+        // 用 parseFlexibleDate 而不是 DateTime.tryParse：
+        // 后者会把 2026-02-31 静默进位成 3 月 3 日，周次就整体错位了
+        bm = parseFlexibleDate(t.substring(11).trim());
       } else if (t.startsWith('totalWeeks=')) {
         tw = int.tryParse(t.substring(11).trim());
       }
@@ -484,6 +823,24 @@ class TimetableController extends ChangeNotifier {
         name: '',
         remark: '删除（第$week周）',
       ),
+    );
+  }
+
+  /// 删除当前周的这门课
+  ///
+  /// 来自补丁的课（拖动调课/临时加课）→ **直接删那条补丁**。
+  /// 以前一律生成「weekOffset remove」：
+  /// - 对 exactDate 来源的课无效（exactDate 后应用，会把它又加回来）；
+  /// - 还会顺手清掉同格的基础课（用户没要求删那些）。
+  Future<void> removeCourseForCurrentWeek(WeekCourse course) async {
+    if (course.source == 'patch' && course.id != null) {
+      await deletePatch(course.id);
+      return;
+    }
+    await removeCellForCurrentWeek(
+      weekday: course.weekday,
+      startPeriod: course.startPeriod,
+      endPeriod: course.endPeriod,
     );
   }
 
@@ -865,7 +1222,10 @@ class TimetableController extends ChangeNotifier {
     for (final c in view) {
       if (c.inactive) continue;
       cells.add((c.weekday, c.startPeriod, c.endPeriod));
-      // 若来自 exactDate 补丁：按精确日期移除
+      // 只有**来自补丁**的课才需要按精确日期移除。
+      // 以前不看 source：id 恰好与某条补丁相同时（跨文件 id 重复就会发生），
+      // 会为一条基础课额外生成 exactDate remove，把别的周的课删掉。
+      if (c.source != 'patch') continue;
       final p = patches.where((p) => p.id != null && p.id == c.id).toList();
       if (p.isNotEmpty && p.first.locationType == PatchLocationType.exactDate) {
         exactCells.add((
@@ -935,69 +1295,52 @@ class TimetableController extends ChangeNotifier {
   // ---------- M2.3 批量文本 ----------
 
   /// 批量追加基础课（一次备份 + 一次落盘）
+  ///
+  /// ★ **忽略文本里带的 id**：导入的数据完全可能带着与现有课程相同的 id，
+  ///   一旦重复，「删除一条」会把同 id 的几条一起删掉（删一掉多）。
   Future<void> appendBaseCourses(List<BaseCourse> courses) => _edit(() async {
     if (courses.isEmpty) return;
     await _backup('batch');
     var maxId = nextId - 1;
+    final next = [...baseCourses];
     for (final c in courses) {
-      final id = c.id;
-      if (id != null && id > maxId) maxId = id;
+      next.add(c.copyWith(id: ++maxId));
     }
-    final next = [
-      ...baseCourses,
-      ...courses.map((c) => c.id == null ? c.copyWith(id: ++maxId) : c),
-    ];
     if (!await _commit(() => store.saveBaseCourses(next))) return;
     baseCourses = next;
     invalidate();
   });
 
-  /// 批量追加补丁
+  /// 批量追加补丁（同样忽略文本里带的 id）
   Future<void> appendPatches(List<Patch> list) => _edit(() async {
     if (list.isEmpty) return;
     await _backup('batch');
     var maxId = nextId - 1;
+    final next = [...patches];
     for (final p in list) {
-      final id = p.id;
-      if (id != null && id > maxId) maxId = id;
+      next.add(p.copyWith(id: ++maxId));
     }
-    final next = [
-      ...patches,
-      ...list.map((p) => p.id == null ? p.copyWith(id: ++maxId) : p),
-    ];
     if (!await _commit(() => store.savePatches(next))) return;
     patches = next;
     invalidate();
   });
 
-  /// 覆盖式写入基础课（清空后写入，行内 id 保留，空 id 自动分配）
+  /// 覆盖式写入基础课（整份替换后**重排 id**，保证文件内唯一）
   Future<void> replaceAllBaseCourses(List<BaseCourse> courses) =>
       _edit(() async {
         await _backup('batch');
-        var maxId = 0;
-        for (final c in courses) {
-          final id = c.id;
-          if (id != null && id > maxId) maxId = id;
-        }
-        final next = courses
-            .map((c) => c.id == null ? c.copyWith(id: ++maxId) : c)
-            .toList();
+        var id = 0;
+        final next = courses.map((c) => c.copyWith(id: ++id)).toList();
         if (!await _commit(() => store.saveBaseCourses(next))) return;
         baseCourses = next;
         invalidate();
       });
 
-  /// 覆盖式写入补丁
+  /// 覆盖式写入补丁（同样重排 id）
   Future<void> replaceAllPatches(List<Patch> list) => _edit(() async {
     await _backup('batch');
-    var maxId = 0;
-    for (final p in list) {
-      final id = p.id;
-      if (id != null && id > maxId) maxId = id;
-    }
-    final next = list
-        .map((p) => p.id == null ? p.copyWith(id: ++maxId) : p)
-        .toList();
+    var id = 0;
+    final next = list.map((p) => p.copyWith(id: ++id)).toList();
     if (!await _commit(() => store.savePatches(next))) return;
     patches = next;
     invalidate();
@@ -1025,6 +1368,11 @@ class TimetableController extends ChangeNotifier {
       } on StoreException catch (e) {
         error = e.message;
         storageError = e.message;
+        notifyListeners();
+      } catch (e) {
+        // 兜底：救命通道不能因为一个非预期异常就静默失败
+        error = '恢复失败：$e';
+        storageError = error;
         notifyListeners();
       }
     });

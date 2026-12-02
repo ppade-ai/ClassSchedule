@@ -12,13 +12,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../../core/import/import_plan.dart';
 import '../../core/model/base_course.dart';
 import '../../core/model/patch.dart';
 import '../../core/parse/base_parser.dart';
-import '../../core/parse/csv_parser.dart';
 import '../../core/parse/patch_parser.dart';
+import '../../core/rules/import_converter.dart';
 import '../../core/validate/issues.dart';
 import '../../core/validate/validator.dart' show checkInputLimits;
+import '../import/import_preview.dart';
 import 'timetable_controller.dart';
 
 enum _TargetKind { base, patch }
@@ -41,6 +43,12 @@ class _BatchTextPageState extends State<BatchTextPage> {
   Timer? _debounce;
   List<Issue> _issues = [];
   int _validCount = 0;
+
+  /// 输入超限时只显示这一条（不再逐行解析）
+  String? _limitMessage;
+
+  /// 错误摘要缓存：只在 [_validate] 里算一次，不在 build 里重算
+  List<String> _errorLinesCache = const [];
   bool _applying = false;
 
   @override
@@ -56,6 +64,21 @@ class _BatchTextPageState extends State<BatchTextPage> {
   }
 
   void _validate() {
+    // 输入闸门放在解析之前：以前只在点「应用」时才查，粘一份几 MB 的文本
+    // 会在每次 300ms 防抖后全量解析一遍（UI 直接卡住数秒）。
+    final limit = checkInputLimits(_text.text, source: '粘贴内容');
+    if (limit != null) {
+      final fatal = limit.where((i) => i.severity == IssueSeverity.error).toList();
+      if (fatal.isNotEmpty) {
+        setState(() {
+          _issues = [];
+          _validCount = 0;
+          _limitMessage = fatal.first.message;
+        });
+        return;
+      }
+    }
+
     final lines = _text.text.split('\n');
     final issues = <Issue>[];
     var valid = 0;
@@ -74,11 +97,14 @@ class _BatchTextPageState extends State<BatchTextPage> {
     setState(() {
       _issues = issues;
       _validCount = valid;
+      _limitMessage = null;
+      // 错误摘要只在数据变化时算一次（以前每帧 build 都重算一遍）
+      _errorLinesCache = _buildErrorLines();
     });
   }
 
   /// 错误行摘要：按行号合并原因（实时标红面板）
-  List<String> _errorLines() {
+  List<String> _buildErrorLines() {
     final byLine = <int, List<String>>{};
     for (final i in _issues) {
       byLine.putIfAbsent(i.line, () => []).add(i.message);
@@ -86,6 +112,8 @@ class _BatchTextPageState extends State<BatchTextPage> {
     final keys = byLine.keys.toList()..sort();
     return [for (final k in keys) '第 $k 行：${byLine[k]!.join('；')}'];
   }
+
+  List<String> _errorLines() => _errorLinesCache;
 
   String _templateFor(_TargetKind t) {
     if (t == _TargetKind.base) {
@@ -131,13 +159,40 @@ class _BatchTextPageState extends State<BatchTextPage> {
       return;
     }
 
+    // 先把有效行算出来：后面的确认框要显示真实条数（而不是等写完了才知道）
+    final parsed = <dynamic>[];
+    final lines = _text.text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.trim().isEmpty || line.trimLeft().startsWith('#')) continue;
+      final r = _target == _TargetKind.base
+          ? parseBaseLine(line, lineNumber: i + 1)
+          : parsePatchLine(line, lineNumber: i + 1);
+      if (r.issues.isEmpty && r.value != null) parsed.add(r.value);
+    }
+
+    // 没有一条有效行 → 什么都不写。否则「覆盖模式 + 空文本框」就是一键清空整学期。
+    if (parsed.isEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('没有可写入的行'),
+          content: const Text('当前内容里没有通过校验的行，已取消本次写入（不会改动课表）。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('知道了')),
+          ],
+        ),
+      );
+      return;
+    }
+
     final errors = _errorLines();
     if (errors.isNotEmpty) {
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('存在错误行'),
-          content: Text('仍有 ${errors.length} 行校验不通过，将被忽略。\n\n${errors.take(5).join('\n')}${errors.length > 5 ? '\n…' : ''}\n\n继续保存有效行？'),
+          content: Text('仍有 ${errors.length} 行校验不通过，将被忽略。\n\n${errors.take(5).join('\n')}${errors.length > 5 ? '\n…' : ''}\n\n继续保存 ${parsed.length} 行有效内容？'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('返回修改')),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('忽略并保存')),
@@ -146,18 +201,46 @@ class _BatchTextPageState extends State<BatchTextPage> {
       );
       if (go != true) return;
     }
+
+    if (!mounted) return;
+
+    // ---- 预览：新增 / 重复（跳过）/ 冲突（可选）----
+    // 覆盖模式也走这里：预览里会明确写「将用这 N 行替换现有的 M 条」，
+    // 所以它同时充当"破坏性操作的最后一次确认"（P0 的那道闸门没有丢）。
+    final c = widget.controller;
+    final overwrite = _mode == _WriteMode.overwrite;
+    final List<dynamic> toWrite;
+    if (_target == _TargetKind.base) {
+      final incoming = parsed.cast<BaseCourse>();
+      final existing = overwrite ? const <BaseCourse>[] : c.baseCourses;
+      final plan = planBaseCourses(incoming, existing);
+      final d = await showCourseImportPreview(
+        context,
+        incoming: incoming,
+        existing: existing,
+        overwrite: overwrite,
+      );
+      if (d == null) return;
+      toWrite = plan.selection(includeConflicts: d.includeConflicts);
+    } else {
+      final incoming = parsed.cast<Patch>();
+      final existing = overwrite ? const <Patch>[] : c.patches;
+      final plan = planPatches(incoming, existing);
+      final d = await showPatchImportPreview(
+        context,
+        incoming: incoming,
+        existing: existing,
+        overwrite: overwrite,
+      );
+      if (d == null) return;
+      toWrite = plan.selection(includeConflicts: d.includeConflicts);
+    }
+    if (toWrite.isEmpty) return; // 全是重复 → 按钮本来就是灰的，这里兜底
+    if (!mounted) return;
+
     setState(() => _applying = true);
     try {
-      final valid = <dynamic>[];
-      final lines = _text.text.split('\n');
-      for (var i = 0; i < lines.length; i++) {
-        final line = lines[i];
-        if (line.trim().isEmpty || line.trimLeft().startsWith('#')) continue;
-        final r = _target == _TargetKind.base
-            ? parseBaseLine(line, lineNumber: i + 1)
-            : parsePatchLine(line, lineNumber: i + 1);
-        if (r.issues.isEmpty && r.value != null) valid.add(r.value);
-      }
+      final valid = toWrite;
       if (_target == _TargetKind.base) {
         if (_mode == _WriteMode.overwrite) {
           await widget.controller.replaceAllBaseCourses(valid.cast<BaseCourse>());
@@ -172,8 +255,14 @@ class _BatchTextPageState extends State<BatchTextPage> {
         }
       }
       if (!mounted) return;
-      final verb = _mode == _WriteMode.append ? '追加' : '覆盖写入';
+      // 写盘结果以 controller.storageError 为准：失败绝不弹「已保存」
+      final storageError = widget.controller.storageError;
       final messenger = ScaffoldMessenger.of(context);
+      if (storageError != null) {
+        messenger.showSnackBar(SnackBar(content: Text('写入失败：$storageError')));
+        return;
+      }
+      final verb = _mode == _WriteMode.append ? '追加' : '覆盖写入';
       Navigator.pop(context);
       messenger.showSnackBar(
         SnackBar(content: Text('已$verb ${valid.length} 行（${_target == _TargetKind.base ? '基础课' : '补丁'}）')),
@@ -183,16 +272,20 @@ class _BatchTextPageState extends State<BatchTextPage> {
     }
   }
 
-  /// 「通用表格（CSV）→ 标准行」：把 AI Skill 生成的通用文件转成内核标准行。
+  /// 「通用表格 → 标准行」：由 core/rules 的规则解释器完成（规则是数据，不是代码）。
+  /// 规则集来源：已装插件（按文件名顺序）+ 内置兜底。
   /// 转换后**复用同一套校验器**（下方实时校验会立刻核对），不新增第二套规则。
   Future<void> _convertCsv() async {
-    final r = CsvConverter.convert(_text.text);
+    final r = ImportConverter.convertAll(
+      _text.text,
+      widget.controller.importRuleSets,
+    );
     if (!r.ok) {
       await _showCsvReport(r, title: '未能转换');
       return;
     }
     setState(() {
-      _target = r.target == CsvTarget.patch ? _TargetKind.patch : _TargetKind.base;
+      _target = r.target == ImportTarget.patch ? _TargetKind.patch : _TargetKind.base;
       _text.text = r.standardText;
       _text.selection =
           TextSelection.collapsed(offset: _text.text.length);
@@ -201,17 +294,18 @@ class _BatchTextPageState extends State<BatchTextPage> {
     if (r.skipped > 0) {
       await _showCsvReport(r, title: '已转换 ${r.converted} 行，跳过 ${r.skipped} 行');
     } else if (mounted) {
+      final who = r.sourceLabel.isEmpty ? '' : '（规则：${r.sourceLabel}）';
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('通用表格：已转换 ${r.converted} 行，请检查后点「应用」')),
+        SnackBar(content: Text('通用表格：已转换 ${r.converted} 行$who，请检查后点「应用」')),
       );
     }
   }
 
-  Future<void> _showCsvReport(CsvConversionResult r, {required String title}) async {
+  Future<void> _showCsvReport(ImportResult r, {required String title}) async {
     final targetLabel = switch (r.target) {
-      CsvTarget.base => '基础课表',
-      CsvTarget.patch => '补丁表',
-      CsvTarget.unknown => '未识别',
+      ImportTarget.base => '基础课表',
+      ImportTarget.patch => '补丁表',
+      ImportTarget.unknown => '未识别',
     };
     if (!mounted) return;
     await showDialog<void>(
@@ -224,6 +318,14 @@ class _BatchTextPageState extends State<BatchTextPage> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text('识别为：$targetLabel', style: const TextStyle(fontSize: 13)),
+              if (r.sourceLabel.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '使用规则：${r.sourceLabel}',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                  ),
+                ),
               const SizedBox(height: 8),
               if (r.issues.isEmpty)
                 const Text('无具体原因（内容为空或不是通用表格）。', style: TextStyle(fontSize: 13))
@@ -323,10 +425,14 @@ class _BatchTextPageState extends State<BatchTextPage> {
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: Text(
-                        '有效 $_validCount 行 · 错误 ${errors.length} 行',
+                        _limitMessage != null
+                            ? '内容超限：$_limitMessage'
+                            : '有效 $_validCount 行 · 错误 ${errors.length} 行',
                         style: TextStyle(
                           fontSize: 12,
-                          color: errors.isEmpty ? Colors.green.shade700 : Colors.red.shade700,
+                          color: _limitMessage != null || errors.isNotEmpty
+                              ? Colors.red.shade700
+                              : Colors.green.shade700,
                           fontWeight: FontWeight.w600,
                         ),
                       ),

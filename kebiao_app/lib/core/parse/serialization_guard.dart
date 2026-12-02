@@ -11,13 +11,35 @@ library;
 import '../model/base_course.dart';
 import '../model/exam_note.dart';
 import '../model/patch.dart';
+import '../model/schedule.dart' show kPeriodCount;
 import '../store/store_error.dart';
+import '../validate/validator.dart' show kMaxLineLength;
 import 'base_parser.dart';
 import 'exam_parser.dart';
 import 'patch_parser.dart';
 
 /// 会破坏 `|` 分隔结构的字符
 const List<String> _forbidden = ['|', '\n', '\r', '\u0000'];
+
+/// 节次必须落在网格行范围内：越界的数据写得进去、渲染时却会越界崩
+void _checkPeriods(String label, int startPeriod, int endPeriod) {
+  if (startPeriod < 1 || startPeriod > kPeriodCount) {
+    throw StoreException('「$label」起始节次 $startPeriod 超出 1-$kPeriodCount，已拒绝保存');
+  }
+  if (endPeriod < 1 || endPeriod > kPeriodCount) {
+    throw StoreException('「$label」结束节次 $endPeriod 超出 1-$kPeriodCount，已拒绝保存');
+  }
+}
+
+/// 单行长度上限：载入时按「行长超限」整份拒绝并锁只读，
+/// 所以写盘前必须先拦住——否则会出现"App 自己写出自己读不回来的文件"。
+void _checkLineLength(String line, String what) {
+  if (line.length <= kMaxLineLength) return;
+  throw StoreException(
+    '$what写成一行共 ${line.length} 字符，超过单行上限 $kMaxLineLength，'
+    '读回来会被判超长。请缩短备注/教师/教室等长文本后再保存',
+  );
+}
 
 /// 基础课 → 标准行（带守卫）
 String safeBaseLine(BaseCourse c) {
@@ -26,10 +48,16 @@ String safeBaseLine(BaseCourse c) {
   _check('教室', c.room);
   _check('颜色', c.color);
   _check('备注', c.remark);
+  _checkPeriods('课程「${c.name}」', c.startPeriod, c.endPeriod);
 
   final line = baseCourseToLine(c);
-  if (parseBaseLine(line).value == null) {
-    throw StoreException('课程「${c.name}」写成文本后读不回来，已拒绝保存（避免把这行写坏）');
+  _checkLineLength(line, '课程「${c.name}」');
+  // 严格往返：不但要读得回来，而且要**零问题**地读回来。
+  // 否则会出现「写进去了、载入时却被判非法行隔离」的自相矛盾。
+  final parsed = parseBaseLine(line);
+  if (parsed.value == null || parsed.issues.isNotEmpty) {
+    final why = parsed.issues.isEmpty ? '' : '：${parsed.issues.first.message}';
+    throw StoreException('课程「${c.name}」写成文本后读不回来$why，已拒绝保存（避免把这行写坏）');
   }
   return line;
 }
@@ -42,10 +70,14 @@ String safePatchLine(Patch p) {
   _check('颜色', p.color);
   _check('定位值', p.locationValue);
   _check('备注', p.remark);
+  _checkPeriods('补丁「${p.name}」', p.startPeriod, p.endPeriod);
 
   final line = patchToLine(p);
-  if (parsePatchLine(line).value == null) {
-    throw StoreException('补丁「${p.name}」写成文本后读不回来，已拒绝保存（避免把这行写坏）');
+  _checkLineLength(line, '补丁「${p.name}」');
+  final parsed = parsePatchLine(line);
+  if (parsed.value == null || parsed.issues.isNotEmpty) {
+    final why = parsed.issues.isEmpty ? '' : '：${parsed.issues.first.message}';
+    throw StoreException('补丁「${p.name}」写成文本后读不回来$why，已拒绝保存（避免把这行写坏）');
   }
   return line;
 }
@@ -59,8 +91,11 @@ String safeExamLine(ExamNote e) {
   _check('结束时间', e.endTime);
 
   final line = examToLine(e);
-  if (parseExamLine(line).value == null) {
-    throw StoreException('便签「${e.subject}」写成文本后读不回来，已拒绝保存');
+  _checkLineLength(line, '便签「${e.subject}」');
+  final parsed = parseExamLine(line);
+  if (parsed.value == null || parsed.issues.isNotEmpty) {
+    final why = parsed.issues.isEmpty ? '' : '：${parsed.issues.first.message}';
+    throw StoreException('便签「${e.subject}」写成文本后读不回来$why，已拒绝保存');
   }
   return line;
 }

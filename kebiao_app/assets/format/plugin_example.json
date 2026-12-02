@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "id": "school.example",
+  "title": "示例：某校导出（改列名就能用）",
+  "noMatch": "表头无法识别：需要「课目 / 老师 / 星期几 / 节 / 周」这几列",
+  "split": { "header": true, "comment": "#", "delimiter": "auto" },
+  "rules": [
+    {
+      "id": "base.v1",
+      "title": "基础课表",
+      "target": "base",
+      "detect": { "anyOf": [["name", "weekday", "startPeriod"]] },
+      "fields": [
+        { "name": "name", "label": "课目", "from": ["课目", "课程名", "课程名称"], "required": true },
+        { "name": "type", "label": "类型", "required": true,
+          "ops": [{ "op": "const", "value": "☆" }] },
+        { "name": "teacher", "label": "老师", "from": ["老师", "任课教师", "教师"] },
+        { "name": "room", "label": "教室", "from": ["教室", "地点", "上课地点"] },
+        { "name": "weekday", "label": "星期几", "from": ["星期几", "星期", "周几"], "required": true,
+          "ops": [{ "op": "map", "values": {
+            "一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6", "日": "7", "天": "7",
+            "周一": "1", "周二": "2", "周三": "3", "周四": "4", "周五": "5", "周六": "6", "周日": "7" } }] },
+        { "name": "startPeriod", "label": "节", "from": ["节", "节次", "上课节次"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)", "group": 1 }] },
+        { "name": "endPeriod", "label": "节", "from": ["节", "节次", "上课节次"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)-(\\d+)", "group": 2 }] },
+        { "name": "startWeek", "label": "周", "from": ["周", "周次", "上课周次"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)", "group": 1 }] },
+        { "name": "endWeek", "label": "周", "from": ["周", "周次", "上课周次"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)-(\\d+)", "group": 2 }] }
+      ]
+    },
+    {
+      "id": "patch.v1",
+      "title": "调课 / 临时课",
+      "target": "patch",
+      "detect": { "anyOf": [["action"]] },
+      "fields": [
+        { "name": "locationType", "label": "定位类型", "from": ["定位类型"], "required": true },
+        { "name": "locationValue", "label": "定位值", "from": ["定位值", "日期", "周序号"], "required": true },
+        { "name": "weekday", "label": "星期几", "from": ["星期几", "星期", "周几"], "required": true,
+          "ops": [{ "op": "map", "values": {
+            "一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6", "日": "7", "天": "7" } }] },
+        { "name": "startPeriod", "label": "起始节", "from": ["起始节"], "required": true },
+        { "name": "endPeriod", "label": "结束节", "from": ["结束节"], "required": true },
+        { "name": "action", "label": "操作", "from": ["操作"], "required": true,
+          "ops": [{ "op": "map", "ignoreCase": true, "values": {
+            "加课": "add", "覆盖": "replace", "停课": "remove" } }] },
+        { "name": "name", "label": "课目", "from": ["课目", "课程名"] },
+        { "name": "teacher", "label": "老师", "from": ["老师", "教师"] },
+        { "name": "room", "label": "教室", "from": ["教室", "地点"] },
+        { "name": "remark", "label": "备注", "from": ["备注"] }
+      ]
+    }
+  ]
+}

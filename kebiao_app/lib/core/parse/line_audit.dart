@@ -52,7 +52,10 @@ LineAudit _audit(
     if (line.trimLeft().startsWith('#')) continue;
 
     final r = parse(line, i + 1);
-    if (r.value != null) continue;
+    // ★ 字段级问题（issues 非空）也算"读不回来"：
+    //   这类行会被 parse*Lines 排除在模型之外，所以必须在这里留一份原文，
+    //   否则下次保存就把它们从主文件里抹掉了。
+    if (r.value != null && r.issues.isEmpty) continue;
 
     final reason = r.issues.isEmpty ? '字段格式不符' : r.issues.first.message;
     issues.add(Issue(reason, line: i + 1));

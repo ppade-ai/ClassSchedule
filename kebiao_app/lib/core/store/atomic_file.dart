@@ -94,6 +94,21 @@ Future<void> atomicWriteString(File target, String content) async {
   }
 }
 
+/// 字节级原子拷贝：先拷到 tmp 再改名
+///
+/// 与 [atomicWriteString] 的区别：**不解码、不改写内容**。备份必须用它——
+/// 原文可能编码损坏（正是这种情况最需要留一份现场），解码会直接失败。
+Future<void> copyOver(File src, File target) async {
+  final tmp = tempFileFor(target);
+  try {
+    await src.copy(tmp.path);
+    await tmp.rename(target.path);
+  } on FileSystemException {
+    await deleteQuietly(tmp);
+    rethrow;
+  }
+}
+
 /// 崩溃残留清理：启动时删掉上次没 rename 成功的 `*.tmp`
 Future<void> sweepTempFiles(Directory dir) async {
   if (!await dir.exists()) return;
@@ -108,11 +123,14 @@ Future<void> sweepTempFiles(Directory dir) async {
   }
 }
 
-Future<void> _tryDelete(File f) async {
+Future<void> _tryDelete(File f) => deleteQuietly(f);
+
+/// 尽力删除（删不掉也不该让主流程崩）
+Future<void> deleteQuietly(File f) async {
   try {
     if (await f.exists()) await f.delete();
   } on FileSystemException {
-    // 忽略：删不掉也不该让主流程崩
+    // 忽略
   }
 }
 

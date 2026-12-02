@@ -136,6 +136,10 @@ class _EditSheetState extends State<_EditSheet> {
     super.dispose();
   }
 
+  /// 表单内联错误：以前用 SnackBar，但抽屉占了 92% 高度，提示被完全遮住，
+  /// 用户点保存「像没反应」。内联显示才真的看得见。
+  String? _error;
+
   void _submit() {
     if (_isBase) {
       final c = BaseCourse(
@@ -188,9 +192,7 @@ class _EditSheetState extends State<_EditSheet> {
   }
 
   void _showError(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Theme.of(context).colorScheme.error),
-    );
+    setState(() => _error = msg);
   }
 
   @override
@@ -382,6 +384,36 @@ class _EditSheetState extends State<_EditSheet> {
                 controller: _remark,
                 decoration: const InputDecoration(labelText: '备注', isDense: true, border: OutlineInputBorder()),
               ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.error_outline,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.onErrorContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.4,
+                            color: Theme.of(context).colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,

@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../../core/model/week_course.dart';
+import '../appearance/appearance_scope.dart';
 
 /// 深色模式自动适配：降饱和 + 压亮度
 Color adaptCardColor(String hex, Brightness brightness) {
@@ -25,6 +26,25 @@ Color? _parseHex(String hex) {
   final v = int.tryParse(h, radix: 16);
   if (v == null) return null;
   return Color(0xFF000000 | v);
+}
+
+/// 读屏标签：把一张卡片上的碎片信息拼成一句人话
+///
+/// 卡片只有 44dp 宽，内容被拆成课名/教师/教室三行小字；读屏如果逐条念，
+/// 听到的是互不相干的碎片。这里给整张卡片一个语义标签：
+/// `周一 第1-2节 高等数学 张老师 教3101（进行中）`
+String courseSemanticsLabel(WeekCourse c, {bool isNow = false}) {
+  const names = ['一', '二', '三', '四', '五', '六', '日'];
+  final day = (c.weekday >= 1 && c.weekday <= 7) ? names[c.weekday - 1] : '?';
+  final period = c.startPeriod == c.endPeriod
+      ? '第${c.startPeriod}节'
+      : '第${c.startPeriod}-${c.endPeriod}节';
+  final buf = StringBuffer('周$day $period ${c.name}');
+  if (c.teacher.isNotEmpty) buf.write(' ${c.teacher}');
+  if (c.room.isNotEmpty) buf.write(' ${c.room}');
+  if (c.inactive) buf.write('（非本周）');
+  if (isNow) buf.write('（进行中）');
+  return buf.toString();
 }
 
 /// 卡片内容组件（无定位）：供 CourseCard 与 真实测量层 共用
@@ -70,11 +90,18 @@ class CourseCardContent extends StatelessWidget {
         ? Colors.white
         : (inactive || (!planningMode && !isNow) ? Colors.grey : onColor);
 
+    // 外观 mod：圆角与不透明度（卡片半透明时能透出背景图）
+    final look = AppearanceScope.of(context);
+    final radius = BorderRadius.circular(look.cardRadius);
+    final fillColor = look.cardOpacity >= 1.0
+        ? fill
+        : fill.withValues(alpha: (fill.a * look.cardOpacity).clamp(0.0, 1.0));
+
     return Container(
       constraints: minHeight != null ? BoxConstraints(minHeight: minHeight!) : null,
       decoration: BoxDecoration(
-        color: fill,
-        borderRadius: BorderRadius.circular(6),
+        color: fillColor,
+        borderRadius: radius,
         border: Border.all(
           color: border,
           width: isNow && !planningMode ? 1.6 : 0.8,
@@ -177,10 +204,10 @@ class CourseCard extends StatelessWidget {
   ];
 
   /// 按压/拖动滤镜层：高亮描边 + 淡发光；[elevated] 时再加投影，视觉上"提起来"
-  Widget _filtered(Widget child, {bool elevated = false}) {
+  Widget _filtered(Widget child, {bool elevated = false, double radius = 6}) {
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1.4),
         boxShadow: [
           BoxShadow(
@@ -219,32 +246,42 @@ class CourseCard extends StatelessWidget {
       // 拖动位移用 Transform（纯绘制变换，不改布局 → 不会触发重新测量）
       child: Transform.translate(
         offset: dragOffset,
-        child: GestureDetector(
+        // 读屏：整张卡片 = 一个按钮，点击进详情。
+        // excludeSemantics 把里面那几行小字并进 label，避免逐条碎片朗读。
+        child: Semantics(
+          button: true,
+          label: courseSemanticsLabel(course, isNow: isNow),
+          hint: '双击查看/编辑这门课',
+          excludeSemantics: true,
           onTap: onTap,
-          onLongPressStart: onLongPressStart == null
-              ? null
-              : (d) => onLongPressStart!(d.globalPosition),
-          onLongPressMoveUpdate: onLongPressMoveUpdate == null
-              ? null
-              : (d) => onLongPressMoveUpdate!(d.globalPosition),
-          onLongPressEnd: onLongPressEnd == null
-              ? null
-              : (d) => onLongPressEnd!(d.globalPosition),
-          onLongPressCancel: onLongPressCancel,
-          child: AnimatedScale(
-            scale: highlight ? 0.9 : 1.0, // 缩小 10%（保持可辨认）
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOut,
-            alignment: Alignment.center,
-            child: highlight
-                ? ColorFiltered(
-                    colorFilter: const ColorFilter.matrix(_vivid),
-                    child: _filtered(
-                      card,
-                      elevated: dragging,
-                    ),
-                  )
-                : card,
+          child: GestureDetector(
+            onTap: onTap,
+            onLongPressStart: onLongPressStart == null
+                ? null
+                : (d) => onLongPressStart!(d.globalPosition),
+            onLongPressMoveUpdate: onLongPressMoveUpdate == null
+                ? null
+                : (d) => onLongPressMoveUpdate!(d.globalPosition),
+            onLongPressEnd: onLongPressEnd == null
+                ? null
+                : (d) => onLongPressEnd!(d.globalPosition),
+            onLongPressCancel: onLongPressCancel,
+            child: AnimatedScale(
+              scale: highlight ? 0.9 : 1.0, // 缩小 10%（保持可辨认）
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOut,
+              alignment: Alignment.center,
+              child: highlight
+                  ? ColorFiltered(
+                      colorFilter: const ColorFilter.matrix(_vivid),
+                      child: _filtered(
+                        card,
+                        elevated: dragging,
+                        radius: AppearanceScope.of(context).cardRadius,
+                      ),
+                    )
+                  : card,
+            ),
           ),
         ),
       ),

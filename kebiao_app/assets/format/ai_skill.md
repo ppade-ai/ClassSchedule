@@ -4,7 +4,7 @@
 > 任意 AI（DeepSeek、ChatGPT、Kimi、豆包…），AI 会按下面的规范输出 CSV「通用文件」，
 > 再把这个 CSV 粘回课表 App 即可导入。
 >
-> 版本：skill v1（对应 App v0.15+、数据格式 v1）
+> 版本：skill v2（对应 App v1.0+；含 CSV 导入 + 四类插件规范）
 
 ---
 
@@ -166,3 +166,150 @@ exactDate,2026-09-10,4,3,4,,remove,,,,,,,停课一次
 
 > App 会逐行校验：字段数、星期范围、节次区间、周次区间、类型符号、颜色格式都会检查，
 > 错误行会标红并给出原因。所以 AI 出错也不会污染课表，最多是那一行被拒绝。
+
+---
+
+# 第二部分：生成「插件」（Skill v2）
+
+App 有**四类插件**，全部是 JSON 数据、全部在安装时校验、全部可以一键恢复默认。
+当用户说"我的学校表格列名不一样""我想要自己的背景/交互/界面"时，按下面四份规范生成。
+
+| 类型 | 解决什么 | 装在哪 |
+|---|---|---|
+| 导入规则 `rules v1` | 教务导出的**列名/格式**和通用表格不一样 | 我的 → 导入规则（插件） |
+| 外观 `appearance v1` | 背景图/动图、主题色、深浅色、卡片圆角、网格几何 | 我的 → 外观（背景 mod） |
+| 交互 `interaction v1` | 点卡片干什么、更多菜单加项、什么时候出现 | 我的 → 交互（动作 mod） |
+| 界面 `ui v1` | 底部 Tab、顶栏/考试条显隐、复制文本的格式 | 我的 → 界面（Tab / 输出） |
+
+**四类插件的共同铁律（务必转告用户）**
+
+1. 插件是**纯数据**：没有代码、没有脚本、不能读文件、不能联网；
+2. **不合法就不落盘**：校验不过，界面不变、数据不动；
+3. **装错可退**：每个入口都有「恢复默认」；
+4. **不碰课表数据**：外观/交互/界面插件只影响渲染与交互，导入规则只决定"怎么读进来"。
+
+## 2.1 导入规则 `rules v1`
+
+什么时候需要：学校导出的表格**列名不叫**「课程名称/教师/星期…」，或者星期写成「周一」、
+节次写成「1-2节」、周次写成「1-16周」。
+
+```json
+{
+  "schema": 1,
+  "id": "school.mine",
+  "title": "我的学校",
+  "rules": [
+    {
+      "id": "base.v1",
+      "target": "base",
+      "detect": { "anyOf": [["课目", "老师", "星期几", "节", "周"]] },
+      "fields": [
+        { "name": "name", "from": ["课目"], "required": true },
+        { "name": "type", "required": true, "ops": [{ "op": "const", "value": "☆" }] },
+        { "name": "teacher", "from": ["老师"] },
+        { "name": "room", "from": ["教室"] },
+        { "name": "weekday", "from": ["星期几"], "required": true,
+          "ops": [{ "op": "map", "values": { "周一": "1", "周二": "2", "周三": "3",
+                                          "周四": "4", "周五": "5", "周六": "6", "周日": "7" } }] },
+        { "name": "startPeriod", "from": ["节"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)", "group": 1 }] },
+        { "name": "endPeriod", "from": ["节"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)-(\\d+)", "group": 2 }] },
+        { "name": "startWeek", "from": ["周"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)", "group": 1 }] },
+        { "name": "endWeek", "from": ["周"], "required": true,
+          "ops": [{ "op": "regex", "extract": true, "pattern": "(\\d+)-(\\d+)", "group": 2 }] }
+      ]
+    }
+  ]
+}
+```
+
+- 目标字段是**内核固定的**：`base` 12 个、`patch` 14 个（见 `文档/插件规则格式v1.md`），不能增删；
+- 算子只有 4 个：`const` / `default` / `map` / `regex`；
+- 硬上限：32 条规则、32 个字段、8 个算子、正则 ≤200 字符、文件 ≤5MB。
+
+## 2.2 外观 `appearance v1`
+
+```json
+{
+  "schema": 1,
+  "id": "mod.mine",
+  "title": "我的外观",
+  "theme": { "seed": "#0EA5E9", "mode": "system" },
+  "background": {
+    "image": "data:image/png;base64,<把图片转成 base64 放这里>",
+    "fit": "cover", "opacity": 0.85, "dim": 0.2
+  },
+  "card": { "radius": 10, "opacity": 0.95 },
+  "grid": { "colWidth": 48, "leftColWidth": 40, "headerHeight": 38, "lineColor": "#26AAAAAA" },
+  "text": { "dayName": 12, "dayDate": 10 }
+}
+```
+
+- 图片支持 `png / jpeg / webp / gif`（**gif 会动**），单图 ≤3MB、整份 ≤6MB；
+- 列宽放不下时**自动压回**（`左列 + 7×列宽 ≤ 屏宽`）；
+- 表头高度必须装得下两行字号（`headerHeight ≥ dayName + dayDate + 4`），否则安装时报错。
+
+## 2.3 交互 `interaction v1`
+
+```json
+{
+  "schema": 1,
+  "id": "mod.act",
+  "title": "我的交互",
+  "hooks": {
+    "card.tap": { "action": "toast", "text": "点了 {course.name}", "when": "weekday <= 5" },
+    "moreMenu": [
+      { "action": "copyText", "label": "复制课名", "text": "{course.name} {course.room}",
+        "when": "course.name != \"\"" },
+      { "action": "jumpWeek", "label": "回到第 1 周", "params": { "week": 1 }, "when": "week != 1" },
+      { "action": "switchTab", "label": "去日程", "params": { "tab": "schedule" } }
+    ]
+  }
+}
+```
+
+- 动作白名单：`openDetail` `copyText` `toast` `jumpWeek` `switchTab`
+  `openEditor` `copyWeekText` `toggleMode`（白名单外一律拒绝）；
+- `when` 是封闭表达式：`== != < <= > >= && || ! + - * / %`、`in "a,b"`、
+  纯函数 `len/upper/lower/num`；
+- 可用字段：`week` `weekday` `period` `count` `today` `totalWeeks` `planningMode`
+  `course.name` `course.teacher` `course.room` `course.color` `course.remark`；
+- 文案用 `{字段}` 占位；最多 8 个菜单项。
+
+## 2.4 界面 `ui v1`
+
+```json
+{
+  "schema": 1,
+  "id": "ui.mine",
+  "title": "我的界面",
+  "tabs": [
+    { "page": "timetable", "label": "课表", "icon": "grid_view" },
+    { "page": "me", "label": "我的", "icon": "person" }
+  ],
+  "page": { "showTopBar": true, "showExamStrip": true },
+  "output": {
+    "weekText": {
+      "lines": ["第 {week} 周共 {count} 门课"],
+      "row": "{index}. {name}（{room}）",
+      "separator": "\n"
+    }
+  }
+}
+```
+
+- `page` 只能从 `schedule` `timetable` `study` `me` 里挑，1~5 个，不能重复；
+- 图标必须在内置白名单（`grid_view` `event_note` `school` `person` `settings` 等 17 个）；
+- `output.row` 里可以用 `{patch}` 输出**标准补丁行**（能粘回来），也可以换成给人看的清单。
+
+## 2.5 生成插件时的自查清单
+
+- [ ] `schema` 是 `1`
+- [ ] `id` 用 `mod.xxx` / `school.xxx` / `ui.xxx` 这种点分名字
+- [ ] **没有**任何白名单之外的键（拼错会被拒，不会静默忽略）
+- [ ] 条件 / 占位符里用的字段都在字段表里
+- [ ] 图片是 `data:image/...;base64,...`（不是文件路径、不是网址）
+- [ ] 只输出 JSON 原文，不要解释文字、不要 Markdown 围栏
+

@@ -26,9 +26,15 @@ class ScheduleTab extends StatelessWidget {
           }
           final now = DateTime.now();
           final todayWeekday = now.weekday; // 1=周一，与数据同口径
-          final todayCourses = controller.courses
-              .where((c) => c.weekday == todayWeekday && !c.inactive)
-              .toList();
+          // ★ 用「今天所在的周」，而不是课表页正在浏览的周：
+          //   否则翻到第 3 周时，日程会把第 3 周的调课/停课当成今天的情况展示。
+          final todayWeek = controller.weekEngine.currentWeek(now);
+          final todayCourses = todayWeek == null
+              ? const <WeekCourse>[]
+              : controller
+                  .coursesOf(todayWeek)
+                  .where((c) => c.weekday == todayWeekday && !c.inactive)
+                  .toList();
 
           final nowMin = now.hour * 60 + now.minute;
           String section(WeekCourse c) {
@@ -81,13 +87,27 @@ class ScheduleTab extends StatelessWidget {
                 child: Divider(height: 1),
               ),
               Text(
-                '今日课程 ${now.month}月${now.day}日',
+                '今日课程 ${now.month}月${now.day}日'
+                '${todayWeek == null ? ' · 学期外' : ' · 第$todayWeek周'}',
                 style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              if (todayCourses.isEmpty)
+              if (todayWeek == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 24),
+                  child: Text(
+                    '今天不在学期内，所以不显示课程。'
+                    '如果日期算错了，去「我的 → 学期设置」改一下第 1 周周一。',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.45,
+                      color: Colors.grey.shade700,
+                    ),
+                  ),
+                ),
+              if (todayWeek != null && todayCourses.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 40),
                   child: Center(child: Text('今天没有课 🎉')),
@@ -96,14 +116,18 @@ class ScheduleTab extends StatelessWidget {
                 if (groups[key]!.isNotEmpty) ...[
                   Padding(
                     padding: const EdgeInsets.only(top: 14, bottom: 6),
-                    child: Text(
-                      key,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: key == '进行中'
-                            ? Colors.green
-                            : Colors.grey.shade600,
-                        fontWeight: FontWeight.w600,
+                    // 分组标题（进行中/即将/已过）：让读屏知道这是一级信息
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        key,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: key == '进行中'
+                              ? Colors.green
+                              : Colors.grey.shade600,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ),
@@ -232,25 +256,42 @@ class ScheduleTab extends StatelessWidget {
     final time = c.startPeriod <= times.length
         ? times[c.startPeriod - 1].start
         : '';
+    final period = c.startPeriod == c.endPeriod
+        ? '第${c.startPeriod}节'
+        : '第${c.startPeriod}-${c.endPeriod}节';
+    // 读屏：这一行是"开门时间 + 课名 + 节次 + 教室 + 老师"的一句话，
+    // 不这么拼的话 TalkBack 会把四段文字当成四条互不相干的信息念出来
+    final label = [
+      if (time.isNotEmpty) time,
+      c.name,
+      period,
+      if (c.room.isNotEmpty) c.room,
+      if (c.teacher.isNotEmpty) c.teacher,
+    ].join(' ');
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 4),
-      child: ListTile(
-        dense: true,
-        leading: Text(
-          time,
-          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-        title: Text(c.name, style: const TextStyle(fontSize: 14.5)),
-        subtitle: Text(
-          [
-            if (c.room.isNotEmpty) c.room,
-            if (c.teacher.isNotEmpty) c.teacher,
-          ].join(' · '),
-          style: const TextStyle(fontSize: 12),
-        ),
-        trailing: Text(
-          '第${c.startPeriod}-${c.endPeriod}节',
-          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+      child: Semantics(
+        container: true,
+        label: label,
+        excludeSemantics: true,
+        child: ListTile(
+          dense: true,
+          leading: Text(
+            time,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          title: Text(c.name, style: const TextStyle(fontSize: 14.5)),
+          subtitle: Text(
+            [
+              if (c.room.isNotEmpty) c.room,
+              if (c.teacher.isNotEmpty) c.teacher,
+            ].join(' · '),
+            style: const TextStyle(fontSize: 12),
+          ),
+          trailing: Text(
+            period,
+            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+          ),
         ),
       ),
     );

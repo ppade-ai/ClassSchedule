@@ -8,7 +8,22 @@ class Issue {
   final String message;
   final IssueSeverity severity;
 
-  const Issue(this.message, {this.line = 0, this.severity = IssueSeverity.error});
+  /// 出问题的字段名（规则导入会带；空 = 非字段级）
+  ///
+  /// 保留它是为了插件页能给"哪一列错了"的精确指引 —— 以前这些信息在
+  /// rule_error → Issue 的转换里被丢掉，UI 只剩一句 message。
+  final String field;
+
+  /// 修复建议（可空）
+  final String hint;
+
+  const Issue(
+    this.message, {
+    this.line = 0,
+    this.severity = IssueSeverity.error,
+    this.field = '',
+    this.hint = '',
+  });
 
   @override
   String toString() =>

@@ -84,14 +84,20 @@ String examToLine(ExamNote e) => [
   e.id?.toString() ?? '',
 ].join('|');
 
+/// 批量解析（空行跳过）
+///
+/// ★ 只有完全干净的行才进模型（理由同 base_parser.parseBaseLines）。
 ParseResult<List<ExamNote>> parseExamLines(String text) {
   final notes = <ExamNote>[];
   final issues = <Issue>[];
   final lines = text.split('\n');
   for (var i = 0; i < lines.length; i++) {
     final r = parseExamLine(lines[i], lineNumber: i + 1);
-    if (r.value != null) notes.add(r.value!);
-    issues.addAll(r.issues);
+    if (r.value == null || r.issues.isNotEmpty) {
+      issues.addAll(r.issues);
+      continue;
+    }
+    notes.add(r.value!);
   }
   return ParseResult(notes, issues);
 }

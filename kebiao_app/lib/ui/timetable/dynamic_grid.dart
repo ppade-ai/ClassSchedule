@@ -23,6 +23,9 @@ class DynamicGrid extends StatefulWidget {
   final double colWidth;
   final double leftColWidth;
 
+  /// 网格线颜色（外观 mod 可改，默认灰 15%）
+  final Color lineColor;
+
   /// 行高下限（dp，默认 64）。实际行高 = max(该值, 该行卡片内容需求 ÷ 跨行数)。
   /// 调这个值**不需要重新测量**：测量缓存存的是与行高无关的内容自然高度，
   /// 所以切换行高不会出现"测量层闪一帧"（与改字号不同）。
@@ -48,6 +51,7 @@ class DynamicGrid extends StatefulWidget {
     required this.planningMode,
     required this.colWidth,
     required this.leftColWidth,
+    this.lineColor = const Color(0x26AAAAAA),
     this.rowHeightBase = 64,
     required this.onTotalHeight,
     required this.onCourseTap,
@@ -70,17 +74,31 @@ class DynamicGrid extends StatefulWidget {
 class _DynamicGridState extends State<DynamicGrid> {
   /// 方案B（双保险）：按周测量缓存 周号 → (字号, 高度列表)
   /// 即使网格意外重建，直接出正确布局，测量层永不闪现。
-  /// 字号变化时 key 不匹配自动失效；数据编辑时调用 clearMeasureCache()。
+  /// 字号或**内容指纹**变化时自动失效；数据编辑时调用 clearMeasureCache()。
   /// 缓存条目数 ≠ 当前课程数时同样失效（防御跨周/跨测试错配）。
-  static final Map<int, (double, List<double>)> _measureCache = {};
+  static final Map<int, (double, List<double>, String)> _measureCache = {};
 
   static void clearMeasureCache() => _measureCache.clear();
 
+  /// 课程内容指纹：条数相同但内容变了（改课名/教师/节次）也必须重新测量。
+  ///
+  /// 以前只比较 `courses.length`：把「高数」改成「高等数学 A（双语班）」时
+  /// 条数没变 → 沿用旧高度 → 文字溢出、压到下一格。
+  static String _signature(List<WeekCourse> courses) => courses
+      .map((c) => '${c.weekday}/${c.startPeriod}-${c.endPeriod}'
+          '|${c.name}|${c.teacher}|${c.room}|${c.color}|${c.remark}|${c.inactive}')
+      .join('\n');
+
   static bool _cacheValid(
-    (double, List<double>)? cached,
+    (double, List<double>, String)? cached,
     int count,
     double fontScale,
-  ) => cached != null && cached.$1 == fontScale && cached.$2.length == count;
+    String signature,
+  ) =>
+      cached != null &&
+      cached.$1 == fontScale &&
+      cached.$2.length == count &&
+      cached.$3 == signature;
 
   List<double>? _intrinsic; // 每张卡片真实内容高度（测量结果）
   late List<GlobalKey> _keys;
@@ -114,6 +132,7 @@ class _DynamicGridState extends State<DynamicGrid> {
       _measureCache[widget.week],
       widget.courses.length,
       widget.fontScale,
+      _signature(widget.courses),
     )) {
       _intrinsic = _measureCache[widget.week]!.$2;
     } else {
@@ -127,15 +146,19 @@ class _DynamicGridState extends State<DynamicGrid> {
     if (!identical(old.periodTimes, widget.periodTimes)) {
       _times = _resolveTimes();
     }
+    final contentChanged =
+        _signature(old.courses) != _signature(widget.courses);
     if (old.week != widget.week ||
         old.fontScale != widget.fontScale ||
-        old.courses.length != widget.courses.length) {
+        contentChanged) {
       _keys = List.generate(widget.courses.length, (_) => GlobalKey());
-      if (_cacheValid(
-        _measureCache[widget.week],
-        widget.courses.length,
-        widget.fontScale,
-      )) {
+      if (!contentChanged &&
+          _cacheValid(
+            _measureCache[widget.week],
+            widget.courses.length,
+            widget.fontScale,
+            _signature(widget.courses),
+          )) {
         // 命中缓存：直接出结果，无测量层
         _intrinsic = _measureCache[widget.week]!.$2;
       } else {
@@ -156,7 +179,8 @@ class _DynamicGridState extends State<DynamicGrid> {
         _scheduleMeasure();
         return;
       }
-      _measureCache[widget.week] = (widget.fontScale, hs);
+      _measureCache[widget.week] =
+          (widget.fontScale, hs, _signature(widget.courses));
       setState(() => _intrinsic = hs);
     });
   }
@@ -396,15 +420,15 @@ class _DynamicGridState extends State<DynamicGrid> {
                       decoration: BoxDecoration(
                         border: Border(
                           right: BorderSide(
-                            color: Colors.grey.withValues(alpha: 0.15),
+                            color: widget.lineColor,
                             width: 0.5,
                           ),
                         ),
                       ),
                     ),
                   ),
-                // 横向格线（动态行高）
-                for (var i = 0; i < 10; i++)
+                // 横向格线（动态行高；行数直接取自度量结果，不再写死 10）
+                for (var i = 0; i < metrics.rowHeights.length; i++)
                   Positioned(
                     left: 0,
                     top: cum[i],
@@ -414,7 +438,7 @@ class _DynamicGridState extends State<DynamicGrid> {
                       decoration: BoxDecoration(
                         border: Border(
                           bottom: BorderSide(
-                            color: Colors.grey.withValues(alpha: 0.15),
+                            color: widget.lineColor,
                             width: 0.5,
                           ),
                         ),

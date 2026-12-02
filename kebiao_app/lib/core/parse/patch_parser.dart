@@ -4,6 +4,7 @@ library;
 
 import '../model/enums.dart';
 import '../model/patch.dart';
+import '../model/schedule.dart' show kPeriodCount;
 import '../validate/issues.dart';
 import '../validate/validator.dart' show kMaxNameLength;
 import 'date_utils.dart';
@@ -64,6 +65,13 @@ ParseResult<Patch> parsePatchLine(String line, {int lineNumber = 0}) {
   }
   if (startPeriod != null && endPeriod != null && endPeriod < startPeriod) {
     issues.add(Issue('结束节次($endPeriod) 不能小于起始节次($startPeriod)', line: lineNumber));
+  }
+  // 上界：网格只有 [kPeriodCount] 行，越界的数据一旦进模型就会让渲染越界崩溃
+  if (startPeriod != null && startPeriod > kPeriodCount) {
+    issues.add(Issue('起始节次($startPeriod) 超出课表范围（最多 $kPeriodCount 节）', line: lineNumber));
+  }
+  if (endPeriod != null && endPeriod > kPeriodCount) {
+    issues.add(Issue('结束节次($endPeriod) 超出课表范围（最多 $kPeriodCount 节）', line: lineNumber));
   }
 
   // 6 周类型
@@ -160,14 +168,19 @@ String patchToLine(Patch p) {
 }
 
 /// 批量解析（空行跳过）
+///
+/// ★ 只有完全干净的行才进模型（理由同 base_parser.parseBaseLines）。
 ParseResult<List<Patch>> parsePatchLines(String text) {
   final patches = <Patch>[];
   final issues = <Issue>[];
   final lines = text.split('\n');
   for (var i = 0; i < lines.length; i++) {
     final r = parsePatchLine(lines[i], lineNumber: i + 1);
-    if (r.value != null) patches.add(r.value!);
-    issues.addAll(r.issues);
+    if (r.value == null || r.issues.isNotEmpty) {
+      issues.addAll(r.issues);
+      continue;
+    }
+    patches.add(r.value!);
   }
   return ParseResult(patches, issues);
 }

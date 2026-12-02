@@ -4,6 +4,8 @@
 /// 是两套坐标。硬塞进补丁表会让用户先算周次，正是这次要避免的事。
 library;
 
+import '../parse/date_utils.dart' show daysBetweenCalendar;
+
 class ExamNote {
   /// 考试日期（时分为零，仅用于排序/倒计时）
   final DateTime date;
@@ -63,10 +65,12 @@ class ExamNote {
   }
 
   /// 与今天相差的天数（0=今天，1=明天，负=已过）
+  ///
+  /// 用日历日相减（UTC），本地时相减再 `.inDays` 会在夏令时切换日少算一天。
   int daysFrom(DateTime today) {
     final a = DateTime(date.year, date.month, date.day);
     final b = DateTime(today.year, today.month, today.day);
-    return a.difference(b).inDays;
+    return daysBetweenCalendar(a, b);
   }
 
   String get dateText =>

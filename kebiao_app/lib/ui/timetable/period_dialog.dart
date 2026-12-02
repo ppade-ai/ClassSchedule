@@ -180,6 +180,7 @@ class _PeriodTimesPageState extends State<_PeriodTimesPage> {
         ],
       ),
     );
+    ctrl.dispose();
     if (result == null || !mounted) return;
     _setBreak(i, result);
   }
@@ -338,16 +339,18 @@ class _PeriodTimesPageState extends State<_PeriodTimesPage> {
               '课间',
               style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
             ),
+            // 触控区至少 48dp：课间微调是这两颗按钮的唯一入口（TalkBack 同样受益）
             IconButton(
               tooltip: '减少课间',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.remove_circle_outline, size: 20),
+              iconSize: 24,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: const Icon(Icons.remove_circle_outline, size: 22),
               onPressed: gap <= 0 ? null : () => _setBreak(i, gap - 5),
             ),
             TextButton(
               onPressed: () => _pickBreak(i),
               style: TextButton.styleFrom(
-                minimumSize: const Size(72, 36),
+                minimumSize: const Size(80, 48),
                 padding: const EdgeInsets.symmetric(horizontal: 6),
               ),
               child: Text(
@@ -360,8 +363,9 @@ class _PeriodTimesPageState extends State<_PeriodTimesPage> {
             ),
             IconButton(
               tooltip: '增加课间',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.add_circle_outline, size: 20),
+              iconSize: 24,
+              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+              icon: const Icon(Icons.add_circle_outline, size: 22),
               onPressed: () => _setBreak(i, gap + 5),
             ),
             Expanded(

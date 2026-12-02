@@ -7,10 +7,15 @@ library;
 import 'package:flutter/material.dart';
 
 import '../../core/app_info.dart';
+import '../appearance/appearance_page.dart';
+import '../plugins/interaction_page.dart';
+import '../plugins/plugin_page.dart';
+import '../plugins/ui_dialog.dart';
 import '../skill/skill_page.dart';
 import '../timetable/backup_dialog.dart';
 import '../timetable/period_dialog.dart';
 import '../timetable/timetable_controller.dart';
+import 'about_dialog.dart';
 import 'data_dialogs.dart';
 import 'display_dialog.dart';
 import 'term_dialog.dart';
@@ -100,11 +105,82 @@ class SettingsPage extends StatelessWidget {
                 onTap: () => showArchiveManager(context, c),
               ),
               const Divider(height: 24),
+              const _SectionTitle('插件'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Text(
+                  '四类：导入规则（表格怎么读进来）· 外观（背景/主题/卡片）· '
+                  '交互（点卡片干什么）· 界面（Tab/输出）。全是 JSON 数据，'
+                  '装错一键恢复默认，不碰课表数据。',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.45,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.extension_outlined),
+                title: const Text('导入规则（插件）'),
+                subtitle: Text(
+                  c.plugins.isEmpty
+                      ? '换一所学校 = 换一份规则 JSON'
+                      : '已装 ${c.plugins.length} 个 · 换一所学校 = 换一份规则 JSON',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PluginPage(controller: c),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('外观（背景 mod）'),
+                subtitle: Text(
+                  c.appearance.hasBackground || c.appearance.seed != null
+                      ? '当前：${c.appearance.title}'
+                      : '换背景图/动图、主题色、卡片圆角、网格',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => AppearancePage(controller: c),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.touch_app_outlined),
+                title: const Text('交互（动作 mod）'),
+                subtitle: Text(
+                  c.interaction.id == 'interaction.default'
+                      ? '改「点卡片干什么」、给「更多」菜单加项'
+                      : '当前：${c.interaction.title}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => InteractionPage(controller: c),
+                  ),
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.dashboard_customize_outlined),
+                title: const Text('界面（Tab / 输出）'),
+                subtitle: Text(
+                  c.ui.id == 'ui.default'
+                      ? '改底部 Tab、顶栏、复制格式（默认 = 内置界面）'
+                      : '当前：${c.ui.title}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showUiImportDialog(context, c),
+              ),
+              const Divider(height: 24),
               const _SectionTitle('其他'),
               ListTile(
                 leading: const Icon(Icons.auto_awesome_outlined),
                 title: const Text('Skill 下载'),
-                subtitle: const Text('交给 AI，让它生成通用课表文件'),
+                subtitle: const Text('交给 AI，让它生成通用课表文件或插件 JSON'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(builder: (_) => const SkillPage()),
@@ -114,6 +190,11 @@ class SettingsPage extends StatelessWidget {
                 leading: const Icon(Icons.info_outline),
                 title: const Text('关于'),
                 subtitle: Text('v$kAppVersion ($kAppBuild) · 离线可用 · 无联网权限'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showAboutKebiao(
+                  context,
+                  dataDir: c.store.rootPath,
+                ),
               ),
               const SizedBox(height: 16),
             ],

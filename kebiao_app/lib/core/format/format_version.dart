@@ -40,8 +40,11 @@ class FormatHeader {
 
 /// 读出文件声明的格式版本
 ///
-/// 只看**第一个非空行**：正常文件版本行在第一行，空文件/全空白视为 v1。
+/// 在**前 5 个非空行**里找版本行：正常文件版本行在第一行，但用户/外部工具
+/// 完全可能在头部加一行 `# 2026 秋`（明文可手改本就是设计目标）。
+/// 以前只看第一个非空行，加一行注释就静默降级成 v1 → 下次保存把新字段冲掉。
 FormatHeader parseFormatHeader(String text) {
+  var seen = 0;
   for (final raw in text.split('\n')) {
     final line = raw.replaceAll('\r', '');
     if (line.trim().isEmpty) continue;
@@ -49,7 +52,8 @@ FormatHeader parseFormatHeader(String text) {
     if (m != null) {
       return FormatHeader(version: int.parse(m.group(1)!), hasHeader: true);
     }
-    break; // 第一个非空行不是版本行 → 旧文件
+    // 只看前 5 行：版本行不会跑到数据中间去
+    if (++seen >= 5) break;
   }
   return const FormatHeader(version: kFormatVersion, hasHeader: false);
 }

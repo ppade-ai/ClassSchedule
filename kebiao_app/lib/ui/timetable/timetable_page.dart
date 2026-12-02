@@ -7,6 +7,7 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/semantics.dart' show SemanticsService;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, HapticFeedback;
 
@@ -14,8 +15,13 @@ import '../../core/model/base_course.dart';
 import '../../core/model/enums.dart';
 import '../../core/model/patch.dart';
 import '../../core/model/week_course.dart';
+import '../../core/parse/date_utils.dart' show addCalendarDays;
 import '../../core/parse/json_ext.dart';
 import '../../core/parse/patch_parser.dart' show patchToLine;
+import '../../core/plugins/interaction.dart';
+import '../ai/ai_apply.dart';
+import '../ai/ai_page.dart';
+import '../appearance/appearance_scope.dart';
 import '../exam/exam_dialog.dart';
 import 'batch_text_page.dart';
 import 'drop_target.dart';
@@ -23,13 +29,14 @@ import 'dynamic_grid.dart';
 import 'edit_dialog.dart';
 import 'move_dialog.dart';
 import 'timetable_controller.dart';
+import 'write_feedback.dart';
 
 /// 布局常量（dp）
 const double kLeftColWidth = 40;
 const double kColWidth = 44; // 宽度固定不变（用户确定）
 const double kRowHeightBase = 64; // 动态行高的最小基准（实际行高由 GridMetrics 决定）
 const double kHeaderHeight = 38;
-const int kPeriodCount = 10;
+// kPeriodCount 见 core/model/schedule.dart（内核唯一出处）
 
 /// 翻页吸附阈值
 const double _flipMinDist = 40;
@@ -127,6 +134,20 @@ class _TimetablePageState extends State<TimetablePage>
     return (_viewportH - _totalHeight).clamp(-100000.0, 0.0);
   }
 
+  /// 换周后给读屏一句播报：视觉上翻页很直观，读屏用户却不知道换到第几周了
+  void _announceWeek() {
+    if (!mounted) return;
+    final range = c.weekEngine.rangeOf(c.week);
+    SemanticsService.sendAnnouncement(
+      View.of(context),
+      '第${c.week}周 ${_md(range.monday)} 到 ${_md(range.sunday)}',
+      Directionality.of(context),
+    );
+  }
+
+  String _md(DateTime d) =>
+      '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
   /// 吸附翻页：横带滑到目标页停住 → 换周 → 复位（视觉无跳变）
   void _snapTo(int dir) {
     final w = c.week + dir;
@@ -144,6 +165,7 @@ class _TimetablePageState extends State<TimetablePage>
         // 方案C：翻周后保持纵向滚动位置（不强制回顶，消除滚动跳变感）
       });
       _syncStripOffset();
+      _announceWeek();
     });
   }
 
@@ -258,10 +280,7 @@ class _TimetablePageState extends State<TimetablePage>
       }
       await c.savePatch(p);
     }
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已保存')));
-    }
+    if (mounted) showWriteResult(context, c, '已保存');
   }
 
   /// 编辑总入口：先选范围（单节/整周/学期/调课）—— M2.2
@@ -333,46 +352,53 @@ class _TimetablePageState extends State<TimetablePage>
   /// 整周修改：清空指定周（M2.2）
   Future<void> _showWeekEditFlow() async {
     final ctrl = TextEditingController(text: '${c.week}');
+    String? err;
     final w = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('整周修改'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ctrl,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: '周次（1-${c.weekEngine.totalWeeks}）',
-                border: const OutlineInputBorder(),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('整周修改'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: ctrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: '周次（1-${c.weekEngine.totalWeeks}）',
+                  errorText: err,
+                  border: const OutlineInputBorder(),
+                ),
               ),
+              const SizedBox(height: 8),
+              const Text(
+                '将清空该周全部课程（生成 remove 补丁），之后可用单节编辑重新添加。',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
             ),
-            const SizedBox(height: 8),
-            const Text(
-              '将清空该周全部课程（生成 remove 补丁），之后可用单节编辑重新添加。',
-              style: TextStyle(fontSize: 12, color: Colors.grey),
+            FilledButton(
+              onPressed: () {
+                final n = int.tryParse(ctrl.text.trim());
+                if (n == null || !c.weekEngine.isValidWeek(n)) {
+                  setState(() => err = '范围 1-${c.weekEngine.totalWeeks}');
+                  return;
+                }
+                Navigator.pop(ctx, n);
+              },
+              child: const Text('清空该周'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final n = int.tryParse(ctrl.text.trim());
-              if (n != null && c.weekEngine.isValidWeek(n)) {
-                Navigator.pop(ctx, n);
-              }
-            },
-            child: const Text('清空该周'),
-          ),
-        ],
       ),
     );
+    ctrl.dispose();
     if (w != null && mounted) {
       final ok = await showDialog<bool>(
         context: context,
@@ -393,10 +419,7 @@ class _TimetablePageState extends State<TimetablePage>
       );
       if (ok == true) {
         await c.clearWeek(w);
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('第$w周已清空')));
-        }
+        if (mounted) showWriteResult(context, c, '第$w周已清空');
       }
     }
   }
@@ -518,67 +541,73 @@ class _TimetablePageState extends State<TimetablePage>
       ),
     );
     if (ok != true) return;
-    await c.removeCellForCurrentWeek(
-      weekday: course.weekday,
-      startPeriod: course.startPeriod,
-      endPeriod: course.endPeriod,
-    );
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已删除（当前周）')));
-    }
+    await c.removeCourseForCurrentWeek(course);
+    if (mounted) showWriteResult(context, c, '已删除（当前周）');
   }
 
   // ---------- 周操作 ----------
 
   Future<void> _showWeekPicker() async {
     final ctrl = TextEditingController(text: '${c.week}');
+    // 非法周次必须给出原因：以前点了完全没反应（弹窗不关、无提示），像按钮坏了
+    String? err;
     final w = await showDialog<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('跳转周次'),
-        content: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.remove_circle_outline),
-              onPressed: () =>
-                  ctrl.text = '${(int.tryParse(ctrl.text) ?? c.week) - 1}',
-            ),
-            Expanded(
-              child: TextField(
-                controller: ctrl,
-                keyboardType: TextInputType.number,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: '第几周（1-${c.weekEngine.totalWeeks}）',
-                  border: const OutlineInputBorder(),
-                ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setState) => AlertDialog(
+          title: const Text('跳转周次'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.remove_circle_outline),
+                    onPressed: () =>
+                        ctrl.text = '${(int.tryParse(ctrl.text) ?? c.week) - 1}',
+                  ),
+                  Expanded(
+                    child: TextField(
+                      controller: ctrl,
+                      keyboardType: TextInputType.number,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        labelText: '第几周（1-${c.weekEngine.totalWeeks}）',
+                        errorText: err,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.add_circle_outline),
+                    onPressed: () =>
+                        ctrl.text = '${(int.tryParse(ctrl.text) ?? c.week) + 1}',
+                  ),
+                ],
               ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
             ),
-            IconButton(
-              icon: const Icon(Icons.add_circle_outline),
-              onPressed: () =>
-                  ctrl.text = '${(int.tryParse(ctrl.text) ?? c.week) + 1}',
+            FilledButton(
+              onPressed: () {
+                final n = int.tryParse(ctrl.text.trim());
+                if (n == null || !c.weekEngine.isValidWeek(n)) {
+                  setState(() => err = '范围 1-${c.weekEngine.totalWeeks}');
+                  return;
+                }
+                Navigator.pop(ctx, n);
+              },
+              child: const Text('跳转'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final n = int.tryParse(ctrl.text.trim());
-              if (n != null && c.weekEngine.isValidWeek(n)) {
-                Navigator.pop(ctx, n);
-              }
-            },
-            child: const Text('跳转'),
-          ),
-        ],
       ),
     );
+    ctrl.dispose();
     if (w != null && w != c.week) setState(() => c.setWeek(w));
   }
 
@@ -709,27 +738,58 @@ class _TimetablePageState extends State<TimetablePage>
       return;
     }
     final buf = StringBuffer();
-    buf.writeln('# 课表 · 第${c.week}周 补丁文本（共 ${list.length} 条）');
-    buf.writeln('# 定位类型|定位值|星期|起始节|结束节|周类型|操作|课程名称|类型|教师|教室|颜色|过期日期|备注|id');
-    for (final x in list) {
-      buf.writeln(
-        patchToLine(
-          Patch(
-            locationType: PatchLocationType.weekOffset,
-            locationValue: '${c.week}',
-            weekday: x.weekday,
-            startPeriod: x.startPeriod,
-            endPeriod: x.endPeriod,
-            action: PatchAction.replace,
-            name: x.name,
-            type: x.type,
-            teacher: x.teacher,
-            room: x.room,
-            color: x.color,
-            remark: x.remark,
-          ),
+    // 输出形式来自界面插件（默认 = 原来那两行注释 + 补丁行，逐字一致）
+    final out = c.ui.output;
+    if (out == null) {
+      buf.writeln('# 课表 · 第${c.week}周 补丁文本（共 ${list.length} 条）');
+      buf.writeln('# 定位类型|定位值|星期|起始节|结束节|周类型|操作|课程名称|类型|教师|教室|颜色|过期日期|备注|id');
+    } else {
+      final head = <String, Object?>{
+        'week': c.week,
+        'count': list.length,
+        'totalWeeks': c.weekEngine.totalWeeks,
+      };
+      for (final l in out.lines) {
+        buf.writeln(l.render(head));
+      }
+    }
+    for (var i = 0; i < list.length; i++) {
+      final x = list[i];
+      final patch = patchToLine(
+        Patch(
+          locationType: PatchLocationType.weekOffset,
+          locationValue: '${c.week}',
+          weekday: x.weekday,
+          startPeriod: x.startPeriod,
+          endPeriod: x.endPeriod,
+          action: PatchAction.replace,
+          name: x.name,
+          type: x.type,
+          teacher: x.teacher,
+          room: x.room,
+          color: x.color,
+          remark: x.remark,
         ),
       );
+      if (out == null) {
+        buf.writeln(patch);
+      } else {
+        buf.writeln(out.row.render({
+          'week': c.week,
+          'count': list.length,
+          'totalWeeks': c.weekEngine.totalWeeks,
+          'index': i,
+          'patch': patch,
+          'name': x.name,
+          'teacher': x.teacher,
+          'room': x.room,
+          'color': x.color,
+          'remark': x.remark,
+          'weekday': x.weekday,
+          'start': x.startPeriod,
+          'end': x.endPeriod,
+        }));
+      }
     }
     await Clipboard.setData(ClipboardData(text: buf.toString()));
     if (!mounted) return;
@@ -833,13 +893,18 @@ class _TimetablePageState extends State<TimetablePage>
         return SafeArea(
           child: Column(
             children: [
-              _buildTopBar(context),
-              const Divider(height: 1),
+              // 顶部栏是否显示来自界面插件（默认显示）
+              if (c.ui.page.showTopBar) ...[
+                _buildTopBar(context),
+                const Divider(height: 1),
+              ],
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, cons) {
                     _pageWidth = cons.maxWidth;
-                    _viewportH = cons.maxHeight - kHeaderHeight;
+                    // 表头高度由外观 mod 决定（默认 38，历史值）
+                    _viewportH = cons.maxHeight -
+                        AppearanceScope.of(context).headerHeight;
                     final bg = Theme.of(context).colorScheme.surface;
                     // 同步横带滚动偏移（offset = 页宽 - dragX；0=上周页，W=本周页，2W=下周页）
                     WidgetsBinding.instance.addPostFrameCallback(
@@ -916,7 +981,8 @@ class _TimetablePageState extends State<TimetablePage>
     return Column(
       children: [
         _buildHeaderRow(week),
-        _buildExamStrip(week),
+        // 考试条是否显示来自界面插件（默认显示）
+        if (c.ui.page.showExamStrip) _buildExamStrip(week),
         Expanded(child: _buildGridArea(week)),
       ],
     );
@@ -944,8 +1010,8 @@ class _TimetablePageState extends State<TimetablePage>
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ActionChip(
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        // 考试条是进入编辑的唯一入口：保留 Material 默认 48dp 触控区，
+                        // 不再 shrinkWrap / compact（手指点不中比"条形紧凑"更糟）
                         label: Text(
                           '${_weekdayName(e.date.weekday)} ${e.subject}'
                           '${e.timeText.isEmpty ? '' : ' ${e.timeText}'}',
@@ -969,8 +1035,6 @@ class _TimetablePageState extends State<TimetablePage>
 
   Widget _buildTopBar(BuildContext context) {
     final range = c.weekEngine.rangeOf(c.week);
-    final current = c.weekEngine.currentWeek(DateTime.now());
-    final isCurrent = current == c.week;
     String fmt(DateTime d) =>
         '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
@@ -983,24 +1047,42 @@ class _TimetablePageState extends State<TimetablePage>
             tooltip: '上一周',
             onPressed: c.week > 1 && !_flipping ? () => _arrowFlip(-1) : null,
           ),
-          InkWell(
-            onTap: _showWeekPicker,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '第${c.week}周',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
+          // 周次区可伸缩：窄屏上（顶部按钮多时）先压缩它，而不是把 Row 撑破
+          Flexible(
+            child: InkWell(
+              onTap: _showWeekPicker,
+              // 读屏：把「第 N 周」和起止日期合成一句，并说明可点
+              child: Semantics(
+                button: true,
+                excludeSemantics: true,
+                label: '第${c.week}周，${fmt(range.monday)} 到 ${fmt(range.sunday)}',
+                hint: '双击跳转到其他周',
+                onTap: _showWeekPicker,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '第${c.week}周',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      '${fmt(range.monday)} ~ ${fmt(range.sunday)}',
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+                    ),
+                  ],
                 ),
-                Text(
-                  '${fmt(range.monday)} ~ ${fmt(range.sunday)}',
-                  style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
-                ),
-              ],
+              ),
             ),
           ),
           IconButton(
@@ -1011,12 +1093,17 @@ class _TimetablePageState extends State<TimetablePage>
                 : null,
           ),
           const Spacer(),
-          if (!isCurrent)
-            IconButton(
-              icon: const Icon(Icons.today, size: 20),
-              tooltip: '回到本周',
-              onPressed: () => setState(c.backToCurrentWeek),
+          // 「回到本周」移到「更多」菜单里（作为内置交互插件的一项），
+          // 给工具栏腾出位置放 AI 助手，窄屏也不会挤爆
+          IconButton(
+            icon: const Icon(Icons.auto_awesome_outlined, size: 20),
+            tooltip: 'AI 助手',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AiPage(host: AiApplyHost(controller: c)),
+              ),
             ),
+          ),
           IconButton(
             icon: const Icon(Icons.add),
             tooltip: '新增',
@@ -1030,52 +1117,152 @@ class _TimetablePageState extends State<TimetablePage>
             //   用户只能点菜单之外的空白处。
             position: PopupMenuPosition.under,
             onSelected: (v) async {
-              if (v == '编辑总入口') {
-                _showScopePicker();
-              } else if (v == '复制本周文本') {
-                await _copyCurrentWeekText();
-              } else if (v == 'mode-toggle') {
-                c.toggleMode();
-                // 模式切换明确反馈，防"变灰"误判为 bug
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(c.modeLabel),
-                    duration: const Duration(milliseconds: 1200),
-                  ),
-                );
+              if (v.startsWith('plugin:')) {
+                final idx = int.tryParse(v.substring(7));
+                if (idx != null) await _runPluginMenuItem(idx);
               }
             },
-            itemBuilder: (ctx) => [
-              const PopupMenuItem(value: '编辑总入口', child: Text('编辑总入口')),
-              const PopupMenuItem(value: '复制本周文本', child: Text('复制本周课程文本')),
-              CheckedPopupMenuItem(
-                value: 'mode-toggle',
-                checked: c.planningMode,
-                child: Text(
-                  c.planningMode ? '颜色模式：展望（同课同色）' : '颜色模式：实时（全灰+当前课高亮）',
-                ),
-              ),
-            ],
+            // 菜单项全部来自交互插件（含内置的三项），不再有 if/else 分支
+            itemBuilder: (ctx) => _pluginMenuItems(ctx),
           ),
         ],
       ),
     );
   }
 
+  // ---------------- 交互插件（声明式动作） ----------------
+
+  /// 「更多」菜单的全部项（内置 + 用户插件；`when` 不满足的跳过）
+  List<PopupMenuEntry<String>> _pluginMenuItems(BuildContext context) {
+    final items = <PopupMenuEntry<String>>[];
+    final ctxMap = c.interactionContext(null);
+    for (var i = 0; i < c.interaction.moreMenu.length; i++) {
+      final a = c.interaction.moreMenu[i];
+      if (!a.matches(ctxMap)) continue;
+      final label = a.renderLabel(ctxMap);
+      if (a.verb == 'toggleMode') {
+        // 颜色模式是"开关型"动作：保留原来的勾选样式
+        items.add(
+          CheckedPopupMenuItem<String>(
+            value: 'plugin:$i',
+            checked: c.planningMode,
+            child: Semantics(label: label, child: Text(label)),
+          ),
+        );
+      } else {
+        items.add(
+          PopupMenuItem<String>(
+            value: 'plugin:$i',
+            // 读屏也要能念出来（插件新增的项不能绕过无障碍）
+            child: Semantics(label: label, child: Text(label)),
+          ),
+        );
+      }
+    }
+    return items;
+  }
+
+  Future<void> _runPluginMenuItem(int index) async {
+    if (index < 0 || index >= c.interaction.moreMenu.length) return;
+    await _runInteraction(c.interaction.moreMenu[index], null);
+  }
+
+  /// 执行一条声明式动作（**唯一**的插件执行入口，只认白名单动词）
+  Future<void> _runInteraction(
+    InteractionAction a,
+    WeekCourse? course,
+  ) async {
+    final ctxMap = c.interactionContext(course);
+    switch (a.verb) {
+      case 'openDetail':
+        if (course != null) _showDetail(course);
+      case 'copyText':
+        final text = a.renderText(ctxMap) ?? '';
+        await Clipboard.setData(ClipboardData(text: text));
+        _snack('已复制：$text');
+      case 'toast':
+        _snack(a.renderText(ctxMap) ?? '');
+      case 'jumpWeek':
+        final target = (a.params['week'] as int?) ??
+            (c.week + (a.params['delta'] as int? ?? 0));
+        if (c.weekEngine.isValidWeek(target)) {
+          setState(() => c.setWeek(target));
+          _announceWeek();
+        } else {
+          _snack('第 $target 周超出学期范围（共 ${c.weekEngine.totalWeeks} 周）');
+        }
+      case 'switchTab':
+        final tab = a.params['tab'];
+        if (tab is String) c.requestTab(tab);
+      case 'openEditor':
+        _showScopePicker();
+      case 'copyWeekText':
+        await _copyCurrentWeekText();
+      case 'toggleMode':
+        c.toggleMode();
+        // 模式切换明确反馈，防"变灰"误判为 bug
+        _snack(c.modeLabel);
+      case 'backToCurrentWeek':
+        setState(c.backToCurrentWeek);
+        _announceWeek();
+      case 'openAi':
+        if (!mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => AiPage(host: AiApplyHost(controller: c)),
+          ),
+        );
+    }
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// 点课程卡片：由插件的 `card.tap` 决定是否接管（默认打开详情）
+  void _handleCourseTap(WeekCourse course) {
+    final hook = c.interaction.cardTap;
+    if (hook != null && hook.matches(c.interactionContext(course))) {
+      _runInteraction(hook, course);
+      return;
+    }
+    _showDetail(course);
+  }
+
+  /// 实际可用的列宽：mod 想更宽可以，但**不能超出屏幕**
+  ///
+  /// 7 天是固定布局（不是横向滚动），所以列宽必须满足
+  /// `左列 + 7×列宽 ≤ 屏幕宽`；超出就按比例压回来，避免撑破布局。
+  /// 这样"插件写了夸张的列宽"最坏也只是变窄，不会白屏/溢出。
+  double _effectiveColWidth(BuildContext context, double avail) {
+    final look = AppearanceScope.of(context);
+    final fit = (avail - look.leftColWidth) / 7;
+    final w = look.colWidth > fit ? fit : look.colWidth;
+    return w < 24 ? 24 : w; // 再窄就没法看/没法点了
+  }
+
   Widget _buildHeaderRow(int week) {
     final range = c.weekEngine.rangeOf(week);
     const names = ['一', '二', '三', '四', '五', '六', '日'];
+    // 尺寸与字号都由外观 mod 决定（默认 = 历史值）
+    final look = AppearanceScope.of(context);
+    // 用页面宽度算列宽（与网格那侧保持一致；首帧 _pageWidth 还是 0 时退回屏幕宽）
+    final colW = _effectiveColWidth(
+      context,
+      _pageWidth > 0 ? _pageWidth : MediaQuery.sizeOf(context).width,
+    );
     final m1 = range.monday.month;
     final m2 = range.sunday.month;
     final monthLabel = m1 == m2 ? '$m1月' : '$m1/$m2月';
     // 本周哪几天有考试 → 日期下面点一个小红点
     final examDays = c.examsInWeek(week).map((e) => e.date.weekday).toSet();
     return SizedBox(
-      height: kHeaderHeight,
+      height: look.headerHeight,
       child: Row(
         children: [
           SizedBox(
-            width: kLeftColWidth,
+            width: look.leftColWidth,
             child: Center(
               child: Text(
                 monthLabel,
@@ -1089,32 +1276,43 @@ class _TimetablePageState extends State<TimetablePage>
           ),
           for (var i = 0; i < 7; i++)
             SizedBox(
-              width: kColWidth,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    names[i],
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    '${range.monday.add(Duration(days: i)).day}',
-                    style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                  ),
-                  if (examDays.contains(i + 1))
-                    Container(
-                      width: 4,
-                      height: 4,
-                      margin: const EdgeInsets.only(top: 1),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFD84315),
-                        shape: BoxShape.circle,
+              width: colW,
+              // 读屏：把「周几 + 日期 (+有考试)」念成一句，别把"一"和"7"拆成两条
+              child: Semantics(
+                header: true,
+                excludeSemantics: true,
+                label: '周${names[i]} '
+                    '${range.monday.month}月'
+                    '${addCalendarDays(range.monday, i).day}日'
+                    '${examDays.contains(i + 1) ? '，有考试' : ''}',
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      names[i],
+                      style: TextStyle(
+                        fontSize: look.dayNameSize,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                ],
+                    Text(
+                      '${addCalendarDays(range.monday, i).day}',
+                      style: TextStyle(
+                          fontSize: look.dayDateSize,
+                          color: Colors.grey.shade600),
+                    ),
+                    if (examDays.contains(i + 1))
+                      Container(
+                        width: 4,
+                        height: 4,
+                        margin: const EdgeInsets.only(top: 1),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFD84315),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
         ],
@@ -1126,13 +1324,23 @@ class _TimetablePageState extends State<TimetablePage>
     return LayoutBuilder(
       builder: (context, cons) {
         _viewportH = cons.maxHeight;
+        final look = AppearanceScope.of(context);
+        // 注意：这里的 maxWidth 是无界的（外层 OverflowBox 只约束高度），
+        // 所以用页面宽度算可用列宽，否则"压回"会算成无穷大而失效
+        final avail = _pageWidth > 0
+            ? _pageWidth
+            : MediaQuery.sizeOf(context).width;
+        final colW = _effectiveColWidth(context, avail);
         return ClipRect(
           child: OverflowBox(
             alignment: Alignment.topLeft,
             maxHeight: double.infinity,
-            child: Transform.translate(
-              offset: Offset(0, _vOffset),
-              child: DynamicGrid(
+            // 拖动时整个页面会重建（每帧 3 页），加一层 RepaintBoundary：
+            // 重建成本还在，但重绘被限制在网格区域，滚动更稳
+            child: RepaintBoundary(
+              child: Transform.translate(
+                offset: Offset(0, _vOffset),
+                child: DynamicGrid(
                 // 按周作 Key：翻页换周时 Flutter 按 key 保留各周网格状态，
                 // 已测量周不重新测量 → 消除换周闪烁（v0.8 修复）
                 key: ValueKey(week),
@@ -1141,11 +1349,12 @@ class _TimetablePageState extends State<TimetablePage>
                 fontScale: c.fontScale,
                 planningMode: c.planningMode,
                 rowHeightBase: c.rowHeightBase,
-                colWidth: kColWidth,
-                leftColWidth: kLeftColWidth,
+                colWidth: colW,
+                leftColWidth: look.leftColWidth,
+                lineColor: look.gridLineColor,
                 periodTimes: c.periodTimes,
                 onTotalHeight: (h) => _totalHeight = h,
-                onCourseTap: (course) => _showDetail(course),
+                onCourseTap: _handleCourseTap,
                 // 长按 = 拿起拖动（v0.14）。原"长按弹快捷菜单"已移除，
                 // 其「调课 / 复制补丁」已迁入详情弹窗（能力不丢）
                 onCourseLongPressStart: (course) {
@@ -1172,6 +1381,7 @@ class _TimetablePageState extends State<TimetablePage>
                   endPeriod: period,
                 ),
               ),
+            ),
             ),
           ),
         );

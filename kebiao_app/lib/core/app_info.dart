@@ -4,5 +4,5 @@
 /// 与 pubspec 的版本做一致性校验，避免两处漂移。
 library;
 
-const String kAppVersion = '0.19.5';
-const String kAppBuild = '16';
+const String kAppVersion = '1.0.0';
+const String kAppBuild = '17';

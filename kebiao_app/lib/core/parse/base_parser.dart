@@ -4,6 +4,7 @@ library;
 
 import '../model/base_course.dart';
 import '../model/enums.dart';
+import '../model/schedule.dart' show kPeriodCount;
 import '../validate/issues.dart';
 import '../validate/validator.dart' show kMaxNameLength;
 
@@ -63,6 +64,13 @@ ParseResult<BaseCourse> parseBaseLine(String line, {int lineNumber = 0}) {
   }
   if (startPeriod != null && endPeriod != null && endPeriod < startPeriod) {
     issues.add(Issue('结束节次($endPeriod) 不能小于起始节次($startPeriod)', line: lineNumber));
+  }
+  // 上界：网格只有 [kPeriodCount] 行，越界的数据一旦进模型就会让渲染越界崩溃
+  if (startPeriod != null && startPeriod > kPeriodCount) {
+    issues.add(Issue('起始节次($startPeriod) 超出课表范围（最多 $kPeriodCount 节）', line: lineNumber));
+  }
+  if (endPeriod != null && endPeriod > kPeriodCount) {
+    issues.add(Issue('结束节次($endPeriod) 超出课表范围（最多 $kPeriodCount 节）', line: lineNumber));
   }
 
   // 8-9 周范围
@@ -136,14 +144,22 @@ String baseCourseToLine(BaseCourse c) {
 }
 
 /// 批量解析（空行跳过）
+///
+/// ★ 只有**完全干净**的行才进模型：
+///   字段级不合法（如 `起始节次=一` 被解析成 0）的行如果进了模型，会带着 0
+///   参与排版（`H[-1]` 直接让整周崩）并在下次保存时把原文改写成 0（丢数据）。
+///   这类行统一由 line_audit 隔离到 `corrupt/`，原文可原样找回。
 ParseResult<List<BaseCourse>> parseBaseLines(String text) {
   final courses = <BaseCourse>[];
   final issues = <Issue>[];
   final lines = text.split('\n');
   for (var i = 0; i < lines.length; i++) {
     final r = parseBaseLine(lines[i], lineNumber: i + 1);
-    if (r.value != null) courses.add(r.value!);
-    issues.addAll(r.issues);
+    if (r.value == null || r.issues.isNotEmpty) {
+      issues.addAll(r.issues);
+      continue;
+    }
+    courses.add(r.value!);
   }
   return ParseResult(courses, issues);
 }

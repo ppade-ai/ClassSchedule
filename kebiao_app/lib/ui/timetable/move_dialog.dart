@@ -4,7 +4,9 @@ library;
 import 'package:flutter/material.dart';
 
 import '../../core/model/week_course.dart';
+import '../../core/parse/date_utils.dart' show parseFlexibleDate;
 import 'timetable_controller.dart';
+import 'write_feedback.dart';
 
 Future<void> showMoveFlow(
   BuildContext context, {
@@ -76,28 +78,60 @@ class _MoveSheetState extends State<_MoveSheet> {
     super.dispose();
   }
 
+  String? _error;
+
   Future<void> _confirm() async {
     final c = widget.controller;
     final s = widget.source;
+
+    // 非法输入必须当场报错：以前 DateTime.tryParse 失败会静默换成"今天"，
+    // 用户以为改了那天，实际补丁写到了今天所在周。
+    DateTime? onceDate;
+    if (_scope == MoveScope.once) {
+      final raw = _dateCtrl.text.trim();
+      if (raw.isEmpty) {
+        onceDate = DateTime.now();
+      } else {
+        // ★ 不能用 DateTime.tryParse：它会把 2026-13-45 "进位"成合法日期，
+        //   用户写错的日期会被静默解释成另一天。parseFlexibleDate 会校验真实日期。
+        final parsed = parseFlexibleDate(raw);
+        if (parsed == null) {
+          setState(() => _error = '日期「$raw」看不懂，请按 2026-09-08 这样的格式填写');
+          return;
+        }
+        onceDate = parsed;
+      }
+    }
+
+    int? fromWeek;
+    if (_scope == MoveScope.longTerm) {
+      final raw = _fromWeekCtrl.text.trim();
+      if (raw.isEmpty) {
+        fromWeek = c.week;
+      } else {
+        final n = int.tryParse(raw);
+        if (n == null || !c.weekEngine.isValidWeek(n)) {
+          setState(() => _error = '起始周「$raw」无效（应为 1-${c.totalWeeks}）');
+          return;
+        }
+        fromWeek = n;
+      }
+    }
+
+    setState(() => _error = null);
     await c.executeMove(
       source: s,
       targetWeekday: _targetWeekday,
       targetStart: _targetStart,
       targetEnd: _targetEnd,
       scope: _scope,
-      exactDate: _scope == MoveScope.once
-          ? (DateTime.tryParse(_dateCtrl.text.trim()) ?? DateTime.now())
-          : null,
-      fromWeek: _scope == MoveScope.longTerm
-          ? (int.tryParse(_fromWeekCtrl.text.trim()) ?? c.week)
-          : null,
+      exactDate: onceDate,
+      fromWeek: fromWeek,
       swap: _swap,
     );
     if (mounted) {
+      showWriteResult(context, c, '调课完成');
       Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('调课完成')),
-      );
     }
   }
 
@@ -241,6 +275,13 @@ class _MoveSheetState extends State<_MoveSheet> {
               ),
               child: Text('预览：${_preview()}', style: const TextStyle(fontSize: 12.5)),
             ),
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _error!,
+                style: TextStyle(fontSize: 12.5, color: Colors.red.shade700),
+              ),
+            ],
             const SizedBox(height: 12),
             SizedBox(
               width: double.infinity,

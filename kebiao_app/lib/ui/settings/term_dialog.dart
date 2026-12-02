@@ -76,9 +76,12 @@ Future<void> showTermDialog(BuildContext context, TimetableController c) async {
   );
 
   if (ok == true) {
-    await c.saveTerm(
-      baseMonday: monday,
-      totalWeeks: int.parse(weeksCtrl.text.trim()),
-    );
+    final weeks = int.tryParse(weeksCtrl.text.trim());
+    weeksCtrl.dispose();
+    if (weeks != null) {
+      await c.saveTerm(baseMonday: monday, totalWeeks: weeks);
+    }
+  } else {
+    weeksCtrl.dispose();
   }
 }

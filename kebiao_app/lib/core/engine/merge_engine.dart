@@ -3,7 +3,8 @@
 /// - 周类型不匹配的基础课 → 仍渲染但标记 inactive（非本周灰化），不参与冲突检测
 /// - 补丁优先级：exactDate 类 > weekOffset 类；同优先级按文件行序后者覆盖
 /// - 过期判定按浏览周（补丁生效日期 > expireDate 即失效）
-/// - replace=清空该格全部基础课再放新课；remove=清空该格全部课程（含补丁 add 的）
+/// - replace=先挖掉该格（部分重叠只切掉重叠段）再放新课
+/// - remove=挖掉该格（同格跨节课程**只切掉重叠段**，见 [_carve]）
 /// - modify=同格同课程名 → 仅改教师/教室，名称不变
 library;
 
@@ -77,11 +78,11 @@ class MergeEngine {
           entries.add(_SlotEntry.fromPatch(p));
           break;
         case PatchAction.replace:
-          entries.removeWhere((e) => e.overlapsCell(p.weekday, p.startPeriod, p.endPeriod));
+          _carve(entries, p);
           entries.add(_SlotEntry.fromPatch(p));
           break;
         case PatchAction.remove:
-          entries.removeWhere((e) => e.overlapsCell(p.weekday, p.startPeriod, p.endPeriod));
+          _carve(entries, p);
           break;
         case PatchAction.modify:
           final target = entries
@@ -130,6 +131,33 @@ class MergeEngine {
     });
 
     return MergeResult(courses, issues);
+  }
+
+  /// 从条目里「挖掉」补丁覆盖的那一段，而不是删掉整条跨节课程。
+  ///
+  /// 以前 remove/replace 用 `removeWhere(overlapsCell)` 删整条：
+  /// 1-4 节连堂、只清 3-4 节时，1-2 节也一起从这一周的视图里消失
+  /// （磁盘上基础课还在，所以是"静默丢课"，比报错更难排查）。
+  /// 现在部分重叠只切掉重叠段，完全覆盖才整条消失。
+  void _carve(List<_SlotEntry> entries, Patch p) {
+    final kept = <_SlotEntry>[];
+    for (final e in entries) {
+      if (!e.overlapsCell(p.weekday, p.startPeriod, p.endPeriod)) {
+        kept.add(e);
+        continue;
+      }
+      // 左段：课程在补丁区间之前的部分
+      if (e.startPeriod < p.startPeriod) {
+        kept.add(e.fragment(e.startPeriod, p.startPeriod - 1));
+      }
+      // 右段：课程在补丁区间之后的部分
+      if (e.endPeriod > p.endPeriod) {
+        kept.add(e.fragment(p.endPeriod + 1, e.endPeriod));
+      }
+    }
+    entries
+      ..clear()
+      ..addAll(kept);
   }
 
   /// 补丁是否作用于第 [week] 周（周类型命中 + 未过期）
@@ -212,4 +240,20 @@ class _SlotEntry {
     if (weekday != weekday2) return false;
     return !(endPeriod < s || e < startPeriod);
   }
+
+  /// 复制出只占 [s]..[e] 的碎片（同一门课的其他字段原样保留）
+  _SlotEntry fragment(int s, int e) => _SlotEntry(
+        name: name,
+        type: type,
+        teacher: teacher,
+        room: room,
+        weekday: weekday,
+        startPeriod: s,
+        endPeriod: e,
+        color: color,
+        remark: remark,
+        inactive: inactive,
+        source: source,
+        id: id,
+      );
 }

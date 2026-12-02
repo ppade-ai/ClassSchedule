@@ -12,6 +12,9 @@ class PeriodTime {
   const PeriodTime(this.start, this.end);
 
   /// 解析 `08:00-08:45`；非法返回 null（起止都必须合法，且结束晚于开始）
+  ///
+  /// 结束时间允许恰好 `24:00`：第 10 节被推到午夜下课是真实存在的情况，
+  /// 以前这里拒绝 24:00，导致写进去的时间读不回来、下次保存就被永久抹掉。
   static PeriodTime? tryParse(String s) {
     final m = RegExp(r'^\s*(\d{1,2}):(\d{2})\s*[-~—]\s*(\d{1,2}):(\d{2})\s*$')
         .firstMatch(s);
@@ -20,7 +23,9 @@ class PeriodTime {
     final sm = int.parse(m.group(2)!);
     final eh = int.parse(m.group(3)!);
     final em = int.parse(m.group(4)!);
-    if (sh > 23 || eh > 23 || sm > 59 || em > 59) return null;
+    if (sh > 23 || sm > 59) return null;
+    if (eh > 24 || em > 59) return null;
+    if (eh == 24 && em != 0) return null; // 只有 24:00 是合法终点
     final startMin = sh * 60 + sm;
     final endMin = eh * 60 + em;
     if (endMin <= startMin) return null;

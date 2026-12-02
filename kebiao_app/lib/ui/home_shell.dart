@@ -7,25 +7,33 @@ library;
 
 import 'package:flutter/material.dart';
 
-import 'placeholder_tab.dart';
+import 'appearance/appearance_scope.dart';
 import 'schedule_tab.dart';
 import 'settings/settings_page.dart';
+import 'study_tab.dart';
 import 'timetable/timetable_controller.dart';
 import 'timetable/timetable_page.dart';
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  /// 由 [KebiaoApp] 注入（外观 mod 需要在 MaterialApp 之上生效）；
+  /// 不传时自己建一个，方便单独 pump 这个外壳做测试。
+  final TimetableController? controller;
+
+  const HomeShell({super.key, this.controller});
 
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<HomeShell> {
-  final TimetableController _controller = TimetableController();
+  late final TimetableController _controller =
+      widget.controller ?? TimetableController();
   int _index = 1; // 默认课表 Tab
 
   /// 已经提示过的保存错误（避免同一条反复弹）
-  String? _shownStorageError;
+  /// 已提示过的「写失败序号」。
+  /// 以前按错误**文案**去重，只读保护下每条错误都一样 → 第二次以后彻底静默。
+  int _seenFailureSeq = 0;
 
   /// 上一次的只读状态（变化时才重建，避免每换一周都 setState）
   bool _lastReadOnly = false;
@@ -35,6 +43,7 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     _lastReadOnly = _controller.readOnly;
     _controller.addListener(_onControllerChanged);
+    _controller.tabRequest.addListener(_onTabRequest);
     _controller.loadDemo().then((_) {
       if (!mounted) return;
       final err = _controller.loadError;
@@ -54,6 +63,19 @@ class _HomeShellState extends State<HomeShell> {
     });
   }
 
+  /// 交互插件请求切换 Tab（`switchTab` 动作）
+  void _onTabRequest() {
+    final page = _controller.tabRequest.value;
+    if (page == null || !mounted) return;
+    final i = page is int
+        ? page
+        : _controller.ui.indexOfPage(page as String);
+    if (i >= 0 && i < _controller.ui.tabs.length) {
+      setState(() => _index = i);
+    }
+    _controller.tabRequest.value = null;
+  }
+
   void _onControllerChanged() {
     // 只读状态变化时重建（横幅在 IndexedStack 外层，不会跟着子页面刷新）
     if (_controller.readOnly != _lastReadOnly && mounted) {
@@ -61,8 +83,8 @@ class _HomeShellState extends State<HomeShell> {
     }
 
     final err = _controller.storageError;
-    if (err == null || err == _shownStorageError) return;
-    _shownStorageError = err;
+    if (err == null || _controller.writeFailureSeq == _seenFailureSeq) return;
+    _seenFailureSeq = _controller.writeFailureSeq;
     _showMessage('保存失败：$err', seconds: 8);
   }
 
@@ -141,14 +163,21 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _controller.removeListener(_onControllerChanged);
-    _controller.dispose();
+    _controller.tabRequest.removeListener(_onTabRequest);
+    // 控制器是 KebiaoApp 注入的，就由它负责释放（避免双重 dispose）
+    if (widget.controller == null) _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final a = _controller.appearance;
     return Scaffold(
-      body: Column(
+      // 有背景图时页面透明，否则背景会被 Scaffold 底色盖住
+      backgroundColor: a.hasBackground ? Colors.transparent : null,
+      body: AppearanceBackground(
+        a: a,
+        child: Column(
         children: [
           // 只读保护横幅：常驻可见，说明"这次改动不会写入磁盘"
           if (_controller.readOnly)
@@ -156,48 +185,38 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: IndexedStack(
               index: _index,
+              // 页面顺序与数量都来自界面插件（ui.tabs），不再写死
               children: [
-                ScheduleTab(controller: _controller),
-                TimetablePage(controller: _controller),
-                const PlaceholderTab(
-                  icon: Icons.school,
-                  title: '学习',
-                  subtitle: '学习功能（插件预留）',
-                ),
-                SettingsPage(controller: _controller),
+                for (final t in _controller.ui.tabs) _pageFor(t.page),
               ],
             ),
           ),
         ],
       ),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.event_note_outlined),
-            selectedIcon: Icon(Icons.event_note),
-            label: '日程',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.grid_view_outlined),
-            selectedIcon: Icon(Icons.grid_view),
-            label: '课表',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.school_outlined),
-            selectedIcon: Icon(Icons.school),
-            label: '学习',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: '我的',
-          ),
+        // 文案/图标/顺序来自界面插件
+        destinations: [
+          for (final t in _controller.ui.tabs)
+            NavigationDestination(
+              icon: Icon(t.iconData),
+              selectedIcon: Icon(t.selectedIconData),
+              label: t.label,
+            ),
         ],
       ),
     );
   }
+
+  /// 页面 id → 真实页面（页面本身仍由内核实现，插件只能挑与排序）
+  Widget _pageFor(String page) => switch (page) {
+        'schedule' => ScheduleTab(controller: _controller),
+        'timetable' => TimetablePage(controller: _controller),
+        'study' => StudyTab(controller: _controller),
+        _ => SettingsPage(controller: _controller),
+      };
 }
 
 /// 只读保护横幅

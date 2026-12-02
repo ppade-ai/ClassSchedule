@@ -45,6 +45,22 @@ bool isRealDate(int year, int month, int day) {
 
 bool _leapYear(int y) => (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
 
+/// 日历日加减：用构造器进位，**不受夏令时影响**
+///
+/// `date.add(Duration(days: n))` 在有 DST 的时区会算成 23/25 小时，
+/// 跨过回拨点时得到前一天 23:00 —— 周一到周日整周偏移就是这么来的。
+DateTime addCalendarDays(DateTime d, int days) =>
+    DateTime(d.year, d.month, d.day + days);
+
+/// 两个日期的日历日差（正的表示 [a] 晚于 [b]）
+///
+/// 用 UTC 日历日相减：本地时相减再 `.inDays` 会在 DST 边界少算一天。
+int daysBetweenCalendar(DateTime a, DateTime b) {
+  final ua = DateTime.utc(a.year, a.month, a.day);
+  final ub = DateTime.utc(b.year, b.month, b.day);
+  return ua.difference(ub).inDays;
+}
+
 /// 格式化日期为 YYYY-MM-DD（系统标准格式）
 String formatDate(DateTime d) {
   final y = d.year.toString().padLeft(4, '0');
@@ -54,8 +70,7 @@ String formatDate(DateTime d) {
 }
 
 /// 多格式日期解析 → DateTime（标准化为 YYYY-MM-DD 语义）；无法解析返回 null
-DateTime? parseFlexibleDate(String input) {
-  final s = input.trim();
+DateTime? parseFlexibleDate(String input) {  final s = input.trim();
   if (s.isEmpty) return null;
 
   DateTime? tryParse(int? Function(String) numFn, String year, String month, String day) {

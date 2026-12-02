@@ -12,6 +12,7 @@ library;
 
 import '../model/exam_note.dart';
 import '../validate/issues.dart';
+import '../validate/validator.dart' show checkInputLimits;
 import 'date_utils.dart';
 import 'exam_parser.dart' show normalizeHhmm, isValidHhmm;
 
@@ -39,6 +40,14 @@ const Map<String, List<String>> _aliases = {
 ExamImportResult parseExamTable(String input, {required DateTime reference}) {
   final issues = <Issue>[];
   final notes = <ExamNote>[];
+
+  // 输入闸门（5MB / 2 万行 / 单行 2000 字符）：以前这里一个都没有，
+  // 粘一份 6MB 的教务表会把 UI 线程占满（而且弹窗里每敲一个键就重解析一次）。
+  final limits = checkInputLimits(input, source: '粘贴内容');
+  if (limits != null) {
+    final fatal = limits.where((i) => i.severity == IssueSeverity.error).toList();
+    if (fatal.isNotEmpty) return ExamImportResult(const [], fatal);
+  }
 
   final raw = input
       .replaceFirst('\uFEFF', '')
@@ -150,6 +159,10 @@ ExamNote? _buildNote(
   if (startTime.isNotEmpty && !isValidHhmm(startTime)) {
     issues.add(Issue('时间无法识别："$timeRaw"', line: lineNo));
     startTime = '';
+    endTime = '';
+  } else if (endTime.isNotEmpty && !isValidHhmm(endTime)) {
+    // 结束时间也必须校验：以前只查开始时间，"14:00-16点半"会把垃圾写进文件
+    issues.add(Issue('结束时间无法识别："$timeRaw"', line: lineNo));
     endTime = '';
   }
 

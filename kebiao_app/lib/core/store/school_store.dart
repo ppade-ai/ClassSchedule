@@ -24,6 +24,17 @@ class FileContent {
   const FileContent(this.text);
 }
 
+/// 一个已安装的插件规则文件（原文来自 `plugins/*.json`）
+class PluginFile {
+  /// 文件名（含 `.json`），删除时用
+  final String name;
+
+  /// 文件原文（JSON）；解析由调用方负责
+  final String text;
+
+  const PluginFile(this.name, this.text);
+}
+
 abstract class SchoolStore {
   String get schoolId;
 
@@ -83,6 +94,47 @@ abstract class SchoolStore {
     String content, {
     required String sourceFile,
   });
+
+  // ---------------- 插件（导入规则） ----------------
+
+  /// 列出已安装的插件规则文件（按文件名排序 = 导入时的尝试顺序）
+  Future<List<PluginFile>> loadPlugins();
+
+  /// 写入/覆盖一个插件：文件名由 [id] 消毒后生成
+  Future<void> writePlugin({required String id, required String text});
+
+  /// 删除插件（按文件名；只允许 `plugins/` 下的 `.json`）
+  Future<void> deletePluginFile(String name);
+
+  // ---------------- 外观 mod（背景/主题/卡片样式） ----------------
+
+  /// 读取当前生效的外观 JSON（没有则 null）
+  Future<String?> loadAppearance();
+
+  /// 保存外观 JSON（整文件覆盖）
+  Future<void> saveAppearance(String json);
+
+  /// 恢复默认外观（删除外观文件）
+  Future<void> clearAppearance();
+
+  // ---------------- 交互插件（声明式动作） ----------------
+
+  /// 读取交互 JSON（没有则 null）
+  Future<String?> loadInteractions();
+
+  /// 保存交互 JSON
+  Future<void> saveInteractions(String json);
+
+  /// 恢复默认交互（删除交互文件）
+  Future<void> clearInteractions();
+
+  // ---------------- 界面插件（Tab / 页面组成 / 输出形式） ----------------
+
+  Future<String?> loadUi();
+
+  Future<void> saveUi(String json);
+
+  Future<void> clearUi();
 }
 
 /// 内存实现：供单元测试与预览使用
@@ -189,4 +241,69 @@ class MemorySchoolStore implements SchoolStore {
     String content, {
     required String sourceFile,
   }) async {}
+
+  @override
+  Future<List<PluginFile>> loadPlugins() async => [
+        for (final e in _plugins.entries) PluginFile(e.key, e.value),
+      ];
+
+  @override
+  Future<void> writePlugin({required String id, required String text}) async {
+    _plugins['${safeSegment(id, fallback: 'plugin')}.json'] = text;
+  }
+
+  @override
+  Future<void> deletePluginFile(String name) async {
+    _plugins.remove(name);
+  }
+
+  @override
+  Future<String?> loadAppearance() async => _appearance;
+
+  @override
+  Future<void> saveAppearance(String json) async {
+    _assertWritable();
+    _appearance = json;
+  }
+
+  @override
+  Future<void> clearAppearance() async {
+    _assertWritable();
+    _appearance = null;
+  }
+
+  final Map<String, String> _plugins = {};
+  String? _appearance;
+  String? _interactions;
+  String? _ui;
+
+  @override
+  Future<String?> loadInteractions() async => _interactions;
+
+  @override
+  Future<void> saveInteractions(String json) async {
+    _assertWritable();
+    _interactions = json;
+  }
+
+  @override
+  Future<void> clearInteractions() async {
+    _assertWritable();
+    _interactions = null;
+  }
+
+  @override
+  Future<String?> loadUi() async => _ui;
+
+  @override
+  Future<void> saveUi(String json) async {
+    _assertWritable();
+    _ui = json;
+  }
+
+  @override
+  Future<void> clearUi() async {
+    _assertWritable();
+    _ui = null;
+  }
 }

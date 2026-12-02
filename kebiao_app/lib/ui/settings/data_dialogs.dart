@@ -222,8 +222,24 @@ Future<void> _createArchive(BuildContext context, TimetableController c) async {
       ],
     ),
   );
-  if (name == null || name.isEmpty || !context.mounted) return;
-  final saved = await c.archiveSemester(name);
+  if (name == null || name.isEmpty || !context.mounted) {
+    ctrl.dispose();
+    return;
+  }
+  final String saved;
+  try {
+    saved = await c.archiveSemester(name);
+  } catch (e) {
+    if (!context.mounted) {
+      ctrl.dispose();
+      return;
+    }
+    ctrl.dispose();
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('归档失败：$e')));
+    return;
+  }
+  ctrl.dispose();
   if (!context.mounted) return;
   final note = saved == name ? '' : '（名字已改为 "$saved"：只允许安全字符）';
   ScaffoldMessenger.of(context)

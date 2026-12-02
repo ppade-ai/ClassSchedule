@@ -24,6 +24,12 @@ final RegExp _dots = RegExp(r'\.{2,}');
 /// 首尾的点与空白
 final RegExp _edgeDots = RegExp(r'^[.\s]+|[.\s]+$');
 
+/// Windows 保留设备名（CON/nul/com1…）：在 Windows 上拿它当目录名会直接失败
+final RegExp _reserved = RegExp(
+  r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$',
+  caseSensitive: false,
+);
+
 /// 是否含有真正的内容（不只是点、下划线、空白）
 final RegExp _hasContent = RegExp(r'[^_.\s]');
 
@@ -41,6 +47,8 @@ String safeSegment(String raw, {String fallback = 'unnamed'}) {
 
   if (s.length > 60) s = s.substring(0, 60).trim();
   if (s.isEmpty) return fallback;
+  // 保留设备名加前缀（Android 不受影响，但桌面构建 / 归档导出会踩）
+  if (_reserved.hasMatch(s)) s = '_$s';
   return s;
 }
 

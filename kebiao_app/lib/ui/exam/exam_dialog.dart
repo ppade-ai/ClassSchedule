@@ -4,6 +4,8 @@
 /// 这种信息，不该先让他换算成第几周。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/model/exam_note.dart';
@@ -171,6 +173,8 @@ Future<void> showExamImportDialog(
   final text = TextEditingController();
   ExamImportResult? result;
   String? error;
+  // 输入防抖：以前每敲一个键就全量重解析一次（大表格会明显卡）
+  Timer? debounce;
 
   await showDialog<void>(
     context: context,
@@ -190,6 +194,11 @@ Future<void> showExamImportDialog(
             result = r;
             error = r.notes.isEmpty ? '没有解析出任何一行，检查一下分隔符与日期格式' : null;
           });
+        }
+
+        void scheduleReparse() {
+          debounce?.cancel();
+          debounce = Timer(const Duration(milliseconds: 300), reparse);
         }
 
         final notes = result?.notes ?? const <ExamNote>[];
@@ -243,7 +252,7 @@ Future<void> showExamImportDialog(
                       border: OutlineInputBorder(),
                       hintText: '日期,科目,时间,地点',
                     ),
-                    onChanged: (_) => reparse(),
+                    onChanged: (_) => scheduleReparse(),
                   ),
                   if (error != null) ...[
                     const SizedBox(height: 8),
@@ -306,11 +315,14 @@ Future<void> showExamImportDialog(
                   : () async {
                       final n = await c.appendExams(notes);
                       if (!ctx.mounted) return;
+                      final messenger = ScaffoldMessenger.of(context);
+                      final err = c.storageError;
                       Navigator.pop(ctx);
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text('已添加 $n 条考试便签')));
+                      messenger.showSnackBar(SnackBar(
+                        content: Text(err == null
+                            ? '已添加 $n 条考试便签'
+                            : '未保存：$err'),
+                      ));
                     },
               child: Text('写入 ${notes.length} 条'),
             ),
@@ -319,6 +331,8 @@ Future<void> showExamImportDialog(
       },
     ),
   );
+  debounce?.cancel();
+  text.dispose();
 }
 
 DateTime _today() {
